@@ -230,6 +230,9 @@ textarea.xz-input { min-height: 84px; resize: vertical; line-height: 1.6; }
   radial-gradient(900px 500px at 90% 110%, color-mix(in oklab, var(--viz-3) 9%, transparent), transparent),
   var(--canvas);
 }
+/* while the login page is mounted, allow touch panning (app.css locks html to pinch-zoom for the app shell) */
+html[data-login] { touch-action: auto; }
+html[data-login], html[data-login] body { overscroll-behavior: auto; }
 
 /* scrollbars */
 .scroll-thin { scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }

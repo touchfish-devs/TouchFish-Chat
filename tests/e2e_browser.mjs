@@ -19,6 +19,36 @@ const favSvg = await (await fetch(BASE + '/favicon.svg')).text();
 check('favicon is info placeholder (not old face)', favSvg.includes('<rect') && favSvg.includes('cy="11.4"') && !favSvg.includes('M8 17.4a3.7'), favSvg.slice(0, 120));
 const iconHref0 = await page.evaluate(() => document.querySelector('link[rel="icon"]')?.getAttribute('href') || '');
 check('default favicon href is versioned', iconHref0.startsWith('/favicon.svg?v=3'), iconHref0);
+// login page must be scrollable on short/narrow viewports (touch + wheel)
+{
+  const small = await ctx.newPage();
+  await small.setViewportSize({ width: 900, height: 360 });
+  await small.goto(BASE + '/', { waitUntil: 'networkidle' });
+  await small.waitForTimeout(600);
+  const r = await small.evaluate(() => {
+    const box = document.querySelector('.xz-login-bg');
+    return {
+      overflowY: getComputedStyle(box).overflowY,
+      scrollH: box.scrollHeight,
+      clientH: box.clientHeight,
+      touch: getComputedStyle(document.documentElement).touchAction,
+      hasLogin: document.documentElement.hasAttribute('data-login'),
+    };
+  });
+  check('login page scrollable on short viewport', r.overflowY === 'auto' && r.scrollH > r.clientH && r.touch === 'auto' && r.hasLogin, JSON.stringify(r));
+  await small.mouse.move(450, 180);
+  await small.mouse.wheel(0, 3000);
+  await small.waitForTimeout(300);
+  const st = await small.evaluate(() => {
+    const box = document.querySelector('.xz-login-bg');
+    const btns = [...document.querySelectorAll('button')].filter((b) => (b.textContent || '').trim() === '登录');
+    const btn = btns[btns.length - 1];
+    const rect = btn ? btn.getBoundingClientRect() : null;
+    return { top: box.scrollTop, btnVisible: !!rect && rect.bottom <= innerHeight + 1 && rect.top >= -1 };
+  });
+  check('login page can scroll to submit button', st.top > 0 && st.btnVisible, JSON.stringify(st));
+  await small.close();
+}
 await page.fill('#login-username', 'admin');
 await page.fill('#login-password', 'admin123456');
 await page.press('#login-password', 'Enter');

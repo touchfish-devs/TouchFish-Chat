@@ -21,6 +21,15 @@ export function LoginPage() {
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
+    // app.css sets html{touch-action:pinch-zoom} for the app shell; the login page scrolls
+    // the document itself, so allow touch panning while it is mounted.
+    document.documentElement.dataset.login = "";
+    return () => {
+      delete document.documentElement.dataset.login;
+    };
+  }, []);
+
+  useEffect(() => {
     api<{ open: boolean; needInvite: boolean; registerGift: number }>("/auth/options")
       .then((o) => {
         setOptions(o);
@@ -82,13 +91,13 @@ export function LoginPage() {
   };
 
   return (
-    <div className="xz-login-bg min-h-dvh w-full">
-      <div className="mx-auto flex min-h-dvh w-full max-w-[68rem] flex-col lg:flex-row">
+    <div className="xz-login-bg h-dvh w-full overflow-y-auto overscroll-contain scroll-thin">
+      <div className="mx-auto flex min-h-full w-full max-w-[68rem] flex-col lg:flex-row">
         {/* hero */}
         <div className="flex flex-1 flex-col justify-center px-6 pb-4 pt-12 sm:px-10 lg:py-16">
           <div className="rise flex items-center gap-2.5">
-            <span className="text-ink"><Logo size={40} /></span>
-            <span className="text-[24px] font-semibold tracking-tight text-ink">{brandName}</span>
+            <span className="shrink-0 text-ink"><Logo size={40} /></span>
+            <span className="min-w-0 truncate text-[24px] font-semibold tracking-tight text-ink">{brandName}</span>
           </div>
           <h1 className="rise mt-6 max-w-[18em] text-[30px] font-semibold leading-snug tracking-tight text-ink sm:text-[36px]" style={{ animationDelay: "40ms" }}>
             高级的 AI 对话系统。
