@@ -99,7 +99,7 @@ def tool_read(ctx: ToolContext, args: dict) -> str:
 
 @register(
     "write",
-    "写入工作区文件：默认覆盖，append=true 时追加到末尾。会自动创建父目录。适合写 Markdown 讲义、脚本、表格等。",
+    "写入工作区文件：默认覆盖（会清空原内容），append=true 时追加到末尾。会自动创建父目录。写新文件或整篇重写用 write；修改已有长文档的局部优先用 edit，避免误覆盖。",
     {
         "type": "object",
         "properties": {

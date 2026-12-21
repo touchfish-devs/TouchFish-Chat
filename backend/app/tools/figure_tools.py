@@ -798,7 +798,9 @@ def render_spec(spec: dict, warnings: list[str]) -> tuple[str, int, int, int]:
     "cobweb(expr,x0,steps,fromAxis,arrows,points,showCurve,showDiagonal,curveColor,curveLabel,diagonalLabel,pointColor,labelCount,labelPrefix)、"
     "point(at,label,color,size,marker=circle|square|cross,hollow,project=none|x|y|both,xMark,yMark,labelPos)、"
     "region(points | upper+lower+from+to, color, opacity, outline, label, labelAt)、text(at,text,anchor,color,size,halo)、bubble(text,targets,at,color,size)。"
-    "颜色可用 blue/navy/red/teal/green/purple/orange/gray/black 或 #hex；dash 用 solid/dashed/dotted/dashdot。输出 SVG 文件并返回路径。",
+    "颜色可用 blue/navy/red/teal/green/purple/orange/gray/black 或 #hex；dash 用 solid/dashed/dotted/dashdot。输出 SVG 文件并返回路径。"
+    "注意：这是静态图，不支持拖动/动画（动态效果请用回复中的 ```visualize 代码块）；没有三维曲面接口；"
+    "图形生成成功不代表数学内容正确，仍要检查表达式、坐标范围、标签重叠与箭头/气泡落点。",
     {
         "type": "object",
         "properties": {

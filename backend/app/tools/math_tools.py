@@ -594,7 +594,9 @@ def _parse_definition(text: str) -> tuple[str, list[str], Any]:
     "语法示例：definitions 如 'a(n) = n == 1 ? 1 : 2*a(n-1)+1'、'S(n) = sumk(k -> 1/(k*(k+1)), 1, n)'；"
     "checks 每项 {label, expr, expected?, over?}；over 如 {'variable':'n','from':1,'to':100} 或 {'variable':'x','values':[-2,'1/3','sqrt(2)']}。"
     "支持 + - * / ^ %、比较 == != < <= > >=、?:、sumk/prodk、fact/binom/perm/sqrt/abs/floor/mod/gcd/log/ln/exp/sin/cos/pi。"
-    "每条检查最多 500 个点，最多 100 条检查，最多 100 条定义。",
+    "每条检查最多 500 个点，最多 100 条检查，最多 100 条定义。"
+    "注意：`=` 用于定义，`==` 用于判断等式；exact 不能处理无法保持有理数精确性的表达式，auto 可能切换为高精度近似（近似结果必须明确说明是近似）；"
+    "检查有限个点成立不能当作全称证明，只用于数值验证或找反例；它不做自动证明，也不判断思路是否适合。",
     {
         "type": "object",
         "properties": {

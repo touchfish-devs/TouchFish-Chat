@@ -311,7 +311,8 @@ def _validate_smiles_token(s: str) -> str | None:
 
 @register(
     "check_document",
-    "校验工作区中的 Markdown 文档：数学公式定界符与括号配对、表格中公式的竖线、图片引用是否存在、smiles/反应路线代码块是否可解析。返回问题列表和统计。",
+    "校验工作区中的 Markdown 文档：数学公式定界符与括号配对、表格中公式的竖线、图片引用是否存在、smiles/反应路线代码块是否可解析。返回问题列表和统计。"
+    "注意：只检查格式与渲染问题，不判断推导是否成立、化学反应是否真实、教学逻辑或答案是否正确。",
     {
         "type": "object",
         "properties": {"path": {"type": "string", "description": "要检查的 Markdown 文件路径"}},
@@ -845,7 +846,8 @@ def _smiles_pretty(code: str) -> str:
     "export_document",
     "把工作区里的 Markdown 讲义导出为 PDF 或 ZIP。layout 可设 preset(阅读/紧凑)、fontSize(9–14)、lineHeight(1.2–2)、"
     "marginTop/marginSide/marginBottom(10–30mm)、spacing(0.3–1.2)、figureHeight(30–200mm)、chemistryScale(0.5–1)。"
-    "输出文件首行会给出形如「PDF: /output/exports/讲义.pdf（N 页）」。导出前建议先用 check_document 检查。",
+    "输出文件首行会给出形如「PDF: /output/exports/讲义.pdf（N 页）」。导出前先用 check_document 检查，导出后查看返回的页数、wideFormulas（过宽公式）、missingAssets 等报告；"
+    "PDF 为固定版式，不保留聊天中的交互滑块/动画；ZIP 适合保留 Markdown 与配套图片继续编辑（不删内容）。",
     {
         "type": "object",
         "properties": {
