@@ -1,7 +1,9 @@
+import json
+
 from fastapi import APIRouter, Request
 
-from ..db import get_db, now_ms, row_to_dict
-from ..deps import get_current_user
+from ..db import get_db, json_loads, now_ms, row_to_dict
+from ..deps import ApiError, get_current_user
 from ..security import today_str
 from ..services import memory_service as ms
 
@@ -41,6 +43,43 @@ async def billing(request: Request):
             "credits": credits,
             "today": {"inputTokens": trow["inp"], "outputTokens": trow["outp"], "cacheReadTokens": trow["cr"], "costMicro": trow["cost"], "chargedMicro": trow["charged"]},
         }
+
+
+@router.post("/api/redeem")
+async def redeem_code(request: Request):
+    user = get_current_user(request)
+    body = await request.json()
+    code = str(body.get("code") or "").strip().upper()
+    if not code:
+        raise ApiError(400, "请输入兑换码")
+    username = user["username"]
+    now = now_ms()
+    with get_db() as conn:
+        row = conn.execute("SELECT * FROM redeem_codes WHERE code=?", (code,)).fetchone()
+        if not row:
+            raise ApiError(404, "兑换码不存在")
+        if row["revoked"]:
+            raise ApiError(400, "兑换码已作废")
+        if row["expires_at"] and row["expires_at"] < now:
+            raise ApiError(400, "兑换码已过期")
+        used_by = json_loads(row["used_by"], [])
+        if username in used_by:
+            raise ApiError(400, "你已经兑换过这个兑换码")
+        if row["uses"] >= row["max_uses"]:
+            raise ApiError(400, "兑换码已被用完")
+        amount = int(row["amount"] or 0)
+        used_by.append(username)
+        conn.execute(
+            "UPDATE redeem_codes SET uses=uses+1, used_by=? WHERE code=?",
+            (json.dumps(used_by, ensure_ascii=False), code),
+        )
+        conn.execute("UPDATE users SET balance = balance + ? WHERE username=?", (amount, username))
+        conn.execute(
+            "INSERT INTO ledger(username, kind, amount, note, created_at) VALUES(?,?,?,?,?)",
+            (username, "redeem", amount, f"兑换码 {code}", now),
+        )
+        bal = conn.execute("SELECT balance FROM users WHERE username=?", (username,)).fetchone()
+    return {"ok": True, "amount": amount, "balance": bal["balance"] if bal else 0}
 
 
 @router.get("/api/memory/summary")

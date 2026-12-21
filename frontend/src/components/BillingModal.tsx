@@ -18,6 +18,7 @@ const KIND_LABELS: Record<string, string> = {
   adjust: "调整",
   refund: "退款",
   payout: "退还余额",
+  redeem: "兑换码",
 };
 
 function dayLabel(day: string): string {
@@ -30,15 +31,43 @@ export function BillingModal() {
   const setUi = useApp((s) => s.setUi);
   const [data, setData] = useState<BillingData | null>(null);
   const [loading, setLoading] = useState(false);
+  const [redeemCode, setRedeemCode] = useState("");
+  const [redeemBusy, setRedeemBusy] = useState(false);
+  const [redeemErr, setRedeemErr] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!open) return;
+  const load = () => {
     setLoading(true);
     api<BillingData>("/api/billing")
       .then(setData)
       .catch((e: any) => toast(e?.message || "加载余额失败", { danger: true }))
       .finally(() => setLoading(false));
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    setRedeemCode("");
+    setRedeemErr(null);
+    load();
   }, [open]);
+
+  const doRedeem = async () => {
+    const code = redeemCode.trim();
+    if (!code || redeemBusy) return;
+    setRedeemBusy(true);
+    setRedeemErr(null);
+    try {
+      const res = await api<{ ok: boolean; amount: number; balance: number }>("/api/redeem", { body: { code } });
+      toast(`兑换成功，余额增加 ${fmtMoney(res.amount)}`);
+      const u = useApp.getState().user;
+      if (u) useApp.getState().setUser({ ...u, balance: res.balance });
+      setRedeemCode("");
+      load();
+    } catch (e: any) {
+      setRedeemErr(e?.message || "兑换失败");
+    } finally {
+      setRedeemBusy(false);
+    }
+  };
 
   if (!open) return null;
 
@@ -100,6 +129,43 @@ export function BillingModal() {
                 </div>
               </div>
             </div>
+
+            {/* redeem code */}
+            <section>
+              <h3 className="mb-1.5 text-[14px] font-medium text-ink-2">兑换码</h3>
+              <div className="flex gap-2">
+                <input
+                  aria-label="兑换码"
+                  className="xz-input min-w-0 flex-1 font-mono uppercase placeholder:font-sans placeholder:normal-case"
+                  placeholder="输入兑换码兑换余额"
+                  value={redeemCode}
+                  maxLength={40}
+                  onChange={(e) => {
+                    setRedeemCode(e.target.value);
+                    setRedeemErr(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      doRedeem();
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={redeemBusy || !redeemCode.trim()}
+                  className="min-h-11 shrink-0 rounded-[10px] bg-accent px-4 text-[15px] text-on-accent hover:bg-accent-hover disabled:opacity-60"
+                  onClick={doRedeem}
+                >
+                  {redeemBusy ? "兑换中…" : "兑换"}
+                </button>
+              </div>
+              {redeemErr && (
+                <div role="alert" className="mt-1.5 rounded-xl bg-danger-soft px-3 py-2 text-[13.5px] text-danger-text">
+                  {redeemErr}
+                </div>
+              )}
+            </section>
 
             {/* consumption by day */}
             <section>

@@ -290,6 +290,52 @@ r = nb3.post("/auth/register", json={"username": "invitee2", "password": "passwo
 check("invite gift overrides initial balance", r.status_code == 200 and r.json()["balance"] == 8_000_000, r.text)
 admin.put("/api/admin/config", json={"registerGift": 0})
 
+# --- redeem codes & custom invite codes ---
+r = admin.post("/api/admin/invites", json={"code": "class2026", "maxUses": 1, "gift": 1_000_000})
+check("custom invite code", r.status_code == 200 and r.json()["code"] == "CLASS2026", r.text[:150])
+cc = r.json()["code"]
+r2 = admin.post("/api/admin/invites", json={"code": "class2026", "maxUses": 1})
+check("duplicate custom invite rejected", r2.status_code == 409, r2.text[:120])
+r2 = admin.post("/api/admin/invites", json={"code": "x", "maxUses": 1})
+check("invalid custom invite rejected", r2.status_code == 400, r2.text[:120])
+rnd_inv = admin.post("/api/admin/invites", json={"maxUses": 1})
+check("random invite still generated", rnd_inv.status_code == 200 and rnd_inv.json()["code"].startswith("XZ") and len(rnd_inv.json()["code"]) == 10, rnd_inv.text[:120])
+c_cust = client()
+r = c_cust.post("/auth/register", json={"username": "classmate1", "password": "password123", "code": cc})
+check("register with custom invite code", r.status_code == 200 and r.json()["balance"] == 1_000_000, r.text[:150])
+
+r = admin.post("/api/admin/redeem-codes", json={"amount": 0})
+check("redeem code needs amount", r.status_code == 400, r.text[:120])
+r = admin.post("/api/admin/redeem-codes", json={"code": "topup20", "amount": 2_000_000, "maxUses": 2, "note": "活动"})
+check("create custom redeem code", r.status_code == 200 and r.json()["code"] == "TOPUP20" and r.json()["amount"] == 2_000_000, r.text[:150])
+check("redeem code returned fields", r.json()["maxUses"] == 2 and r.json()["uses"] == 0, r.text[:150])
+r = admin.post("/api/admin/redeem-codes", json={"code": "TOPUP20", "amount": 1_000_000})
+check("duplicate redeem code rejected", r.status_code == 409, r.text[:120])
+r = admin.post("/api/admin/redeem-codes", json={"amount": 3_000_000, "maxUses": 1})
+check("random redeem code generated", r.status_code == 200 and len(r.json()["code"]) >= 8 and r.json()["code"].startswith("DH"), r.text[:120])
+rnd_code = r.json()["code"]
+
+bal_pre = nb.get("/auth/me").json()["balance"]
+r = nb.post("/api/redeem", json={"code": "topup20"})
+check("redeem adds balance", r.status_code == 200 and r.json()["amount"] == 2_000_000 and r.json()["balance"] == bal_pre + 2_000_000, r.text[:150])
+check("redeem updates me balance", nb.get("/auth/me").json()["balance"] == bal_pre + 2_000_000)
+led2 = nb.get("/api/billing").json()["credits"]
+check("redeem ledger entry", any(c["kind"] == "redeem" and c["amount"] == 2_000_000 and "TOPUP20" in c["note"] for c in led2), led2[:3])
+r = nb.post("/api/redeem", json={"code": "TOPUP20"})
+check("same user cannot redeem twice", r.status_code == 400 and "已经兑换" in r.text, r.text[:120])
+r = nb2.post("/api/redeem", json={"code": "TOPUP20"})
+check("second user can redeem shared code", r.status_code == 200, r.text[:120])
+r = nb3.post("/api/redeem", json={"code": "TOPUP20"})
+check("redeem code use limit enforced", r.status_code == 400 and "用完" in r.text, r.text[:120])
+r = nb.post("/api/redeem", json={"code": "NOSUCH"})
+check("unknown redeem code rejected", r.status_code == 404, r.text[:120])
+r = admin.delete("/api/admin/redeem-codes/" + rnd_code)
+check("revoke redeem code", r.status_code == 200)
+r = nb.post("/api/redeem", json={"code": rnd_code})
+check("revoked redeem code rejected", r.status_code == 400 and "作废" in r.text, r.text[:120])
+r = stu.post("/api/admin/redeem-codes", json={"amount": 1_000_000})
+check("student cannot create redeem code", r.status_code == 403, str(r.status_code))
+
 # --- site & manual ---
 anon = client()
 r = anon.get("/api/site")

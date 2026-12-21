@@ -1,5 +1,6 @@
 import json
 import re
+import secrets
 
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse
@@ -835,6 +836,22 @@ async def read_notices(request: Request):
 
 # ---- invites ----
 
+def _parse_custom_code(raw) -> str:
+    """自定义邀请码 / 兑换码：去空格转大写，3–32 位字母数字下划线短横线；留空返回空串（随机生成）。"""
+    code = str(raw or "").strip()
+    if not code:
+        return ""
+    code = code.upper()
+    if not re.match(r"^[A-Z0-9_-]{3,32}$", code):
+        raise ApiError(400, "自定义码需为 3–32 位字母、数字、下划线或短横线")
+    return code
+
+
+def _random_code(prefix: str) -> str:
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    return prefix + "".join(secrets.choice(alphabet) for _ in range(8))
+
+
 def _invite_out(r) -> dict:
     return {
         "code": r["code"], "maxUses": r["max_uses"], "uses": r["uses"],
@@ -871,8 +888,16 @@ async def admin_create_invite(request: Request):
             expires_at = int(expires_at)
         except (TypeError, ValueError):
             raise ApiError(400, "有效期格式不正确")
-    code = "XZ" + new_id().upper()[:8]
+    custom_code = _parse_custom_code(body.get("code"))
     with get_db() as conn:
+        if custom_code:
+            if conn.execute("SELECT 1 FROM invites WHERE code=?", (custom_code,)).fetchone():
+                raise ApiError(409, "邀请码已存在")
+            code = custom_code
+        else:
+            code = _random_code("XZ")
+            while conn.execute("SELECT 1 FROM invites WHERE code=?", (code,)).fetchone():
+                code = _random_code("XZ")
         conn.execute(
             "INSERT INTO invites(code, max_uses, gift, note, expires_at, created_at) VALUES(?,?,?,?,?,?)",
             (code, max_uses, gift, note, expires_at, now_ms()),
@@ -886,4 +911,74 @@ async def admin_revoke_invite(code: str, request: Request):
     require_admin(request)
     with get_db() as conn:
         conn.execute("UPDATE invites SET revoked=1 WHERE code=?", (code,))
+    return {"ok": True}
+
+
+# ---- redeem codes (兑换码：注册后兑换余额) ----
+
+def _redeem_out(r) -> dict:
+    return {
+        "code": r["code"], "amount": r["amount"], "maxUses": r["max_uses"], "uses": r["uses"],
+        "note": r["note"], "expiresAt": r["expires_at"], "revoked": bool(r["revoked"]),
+        "usedBy": json_loads(r["used_by"], []), "createdAt": r["created_at"],
+    }
+
+
+@router.get("/api/admin/redeem-codes")
+async def admin_redeem_codes(request: Request):
+    require_admin(request)
+    with get_db() as conn:
+        rows = conn.execute("SELECT * FROM redeem_codes ORDER BY created_at DESC").fetchall()
+        return [_redeem_out(r) for r in rows]
+
+
+@router.post("/api/admin/redeem-codes")
+async def admin_create_redeem_code(request: Request):
+    require_admin(request)
+    body = await request.json()
+    try:
+        amount = int(body.get("amount") or 0)
+    except (TypeError, ValueError):
+        amount = 0
+    if amount <= 0:
+        raise ApiError(400, "面额要是大于 0 的金额")
+    try:
+        max_uses = int(body.get("maxUses") or 1)
+    except (TypeError, ValueError):
+        max_uses = 0
+    if max_uses < 1:
+        raise ApiError(400, "人数上限要是正整数")
+    note = str(body.get("note") or "").strip()[:80]
+    expires_at = body.get("expiresAt")
+    if expires_at is not None:
+        try:
+            expires_at = int(expires_at)
+        except (TypeError, ValueError):
+            raise ApiError(400, "有效期格式不正确")
+    custom_code = _parse_custom_code(body.get("code"))
+    with get_db() as conn:
+        if custom_code:
+            if conn.execute("SELECT 1 FROM redeem_codes WHERE code=?", (custom_code,)).fetchone():
+                raise ApiError(409, "兑换码已存在")
+            code = custom_code
+        else:
+            code = _random_code("DH")
+            while conn.execute("SELECT 1 FROM redeem_codes WHERE code=?", (code,)).fetchone():
+                code = _random_code("DH")
+        conn.execute(
+            "INSERT INTO redeem_codes(code, amount, max_uses, note, expires_at, created_at) VALUES(?,?,?,?,?,?)",
+            (code, amount, max_uses, note, expires_at, now_ms()),
+        )
+        row = conn.execute("SELECT * FROM redeem_codes WHERE code=?", (code,)).fetchone()
+        return _redeem_out(row)
+
+
+@router.delete("/api/admin/redeem-codes/{code}")
+async def admin_revoke_redeem_code(code: str, request: Request):
+    require_admin(request)
+    with get_db() as conn:
+        row = conn.execute("SELECT 1 FROM redeem_codes WHERE code=?", (code,)).fetchone()
+        if not row:
+            raise ApiError(404, "兑换码不存在")
+        conn.execute("UPDATE redeem_codes SET revoked=1 WHERE code=?", (code,))
     return {"ok": True}

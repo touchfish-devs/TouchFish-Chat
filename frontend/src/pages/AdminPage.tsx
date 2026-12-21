@@ -13,7 +13,7 @@ import { ManualBlocks } from "../components/ManualDialog";
 import { Logo } from "../components/Logo";
 import type { ManualBlock, ManualTab } from "../types";
 
-type AdminTab = "users" | "models" | "site" | "audit" | "notices" | "invites";
+type AdminTab = "users" | "models" | "site" | "audit" | "notices" | "invites" | "redeem";
 
 const TABS: { id: AdminTab; label: string }[] = [
   { id: "users", label: "用户与余额" },
@@ -22,6 +22,7 @@ const TABS: { id: AdminTab; label: string }[] = [
   { id: "audit", label: "审计" },
   { id: "notices", label: "公告" },
   { id: "invites", label: "邀请码" },
+  { id: "redeem", label: "兑换码" },
 ];
 
 interface AdminUser {
@@ -89,6 +90,7 @@ export function AdminPage() {
           {tab === "audit" && <AuditTab initialUser={auditUser} tick={tick} />}
           {tab === "notices" && <NoticesTab tick={tick} />}
           {tab === "invites" && <InvitesTab tick={tick} />}
+          {tab === "redeem" && <RedeemTab tick={tick} />}
         </div>
       </div>
     </div>
@@ -1930,6 +1932,7 @@ function NoticesTab({ tick }: { tick: number }) {
 
 function InvitesTab({ tick }: { tick: number }) {
   const [invites, setInvites] = useState<any[]>([]);
+  const [customCode, setCustomCode] = useState("");
   const [maxUses, setMaxUses] = useState("1");
   const [gift, setGift] = useState("");
   const [note, setNote] = useState("");
@@ -1955,6 +1958,11 @@ function InvitesTab({ tick }: { tick: number }) {
       setError("人数上限要是正整数");
       return;
     }
+    const cc = customCode.trim();
+    if (cc && !/^[A-Za-z0-9_-]{3,32}$/.test(cc)) {
+      setError("自定义邀请码需为 3–32 位字母、数字、下划线或短横线");
+      return;
+    }
     let giftMicro = 0;
     if (gift.trim()) {
       const m = parseYuanToMicro(gift);
@@ -1971,8 +1979,9 @@ function InvitesTab({ tick }: { tick: number }) {
     }
     setBusy(true);
     try {
-      const inv = await api<any>("/api/admin/invites", { body: { maxUses: n, gift: giftMicro, note: note.trim(), expiresAt } });
+      const inv = await api<any>("/api/admin/invites", { body: { code: cc || undefined, maxUses: n, gift: giftMicro, note: note.trim(), expiresAt } });
       setCreated(inv);
+      setCustomCode("");
       setGift("");
       setNote("");
       setExpires("");
@@ -2031,6 +2040,10 @@ function InvitesTab({ tick }: { tick: number }) {
         <h2 className="text-[16px] font-semibold text-ink">生成邀请码</h2>
         <p className="mt-1 text-[13px] text-ink-3">同学用邀请码在登录页注册；注册后可获得下面设置的赠送余额（未填则用全局初始余额），之后按实际用量从余额扣费。</p>
         <div className="mt-3 grid grid-cols-2 gap-2">
+          <div className="col-span-2">
+            <label className="xz-label" htmlFor="iv-code">邀请码（选填，留空随机生成）</label>
+            <input id="iv-code" className="xz-input font-mono" maxLength={32} value={customCode} onChange={(e) => setCustomCode(e.target.value)} placeholder="例如 CLASS2026（3–32 位字母、数字、下划线或短横线）" />
+          </div>
           <div>
             <label className="xz-label" htmlFor="iv-max">人数上限</label>
             <input id="iv-max" className="xz-input" inputMode="numeric" value={maxUses} onChange={(e) => setMaxUses(e.target.value)} />
@@ -2096,6 +2109,189 @@ function InvitesTab({ tick }: { tick: number }) {
           try {
             await api(`/api/admin/invites/${revoking.code}`, { method: "DELETE" });
             toast("邀请码已作废");
+          } catch (e: any) {
+            toast(e?.message || "作废失败", { danger: true });
+          }
+          setRevoking(null);
+          setLocalTick((t) => t + 1);
+        }}
+      />
+    </div>
+  );
+}
+
+// ===========================================================================
+// Redeem codes（兑换码：注册后兑换余额）
+// ===========================================================================
+
+function RedeemTab({ tick }: { tick: number }) {
+  const [codes, setCodes] = useState<any[]>([]);
+  const [customCode, setCustomCode] = useState("");
+  const [amountYuan, setAmountYuan] = useState("");
+  const [maxUses, setMaxUses] = useState("1");
+  const [note, setNote] = useState("");
+  const [expires, setExpires] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [created, setCreated] = useState<any | null>(null);
+  const [revoking, setRevoking] = useState<any | null>(null);
+  const [localTick, setLocalTick] = useState(0);
+
+  const load = () => {
+    api<any[]>("/api/admin/redeem-codes").then(setCodes).catch(() => {});
+  };
+  useEffect(() => {
+    load();
+  }, [tick, localTick]);
+
+  const create = async () => {
+    setError(null);
+    const cc = customCode.trim();
+    if (cc && !/^[A-Za-z0-9_-]{3,32}$/.test(cc)) {
+      setError("自定义兑换码需为 3–32 位字母、数字、下划线或短横线");
+      return;
+    }
+    const amount = parseYuanToMicro(amountYuan);
+    if (amount === null || amount <= 0) {
+      setError("面额要填大于 0 的金额");
+      return;
+    }
+    const n = Number(maxUses);
+    if (!Number.isInteger(n) || n < 1) {
+      setError("人数上限要是正整数");
+      return;
+    }
+    let expiresAt: number | null = null;
+    if (expires) {
+      const d = new Date(expires + "T23:59:59+08:00");
+      if (!isNaN(d.getTime())) expiresAt = d.getTime();
+    }
+    setBusy(true);
+    try {
+      const rec = await api<any>("/api/admin/redeem-codes", { body: { code: cc || undefined, amount, maxUses: n, note: note.trim(), expiresAt } });
+      setCreated(rec);
+      setCustomCode("");
+      setAmountYuan("");
+      setNote("");
+      setExpires("");
+      setLocalTick((t) => t + 1);
+    } catch (e: any) {
+      setError(e?.message || "生成失败");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const copy = async (text: string, okMsg: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(okMsg);
+    } catch {
+      toast("复制失败，请手动选中复制", { danger: true });
+    }
+  };
+
+  const active = codes.filter((i) => !i.revoked && i.uses < i.maxUses && (!i.expiresAt || i.expiresAt > Date.now()));
+  const inactive = codes.filter((i) => !active.includes(i));
+  const statusOf = (i: any) => (i.revoked ? "已作废" : i.uses >= i.maxUses ? "已用完" : i.expiresAt && i.expiresAt < Date.now() ? "已过期" : "可用");
+
+  const renderItem = (i: any) => (
+    <li key={i.code} className="rounded-2xl bg-panel px-3.5 py-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-mono text-[15px] font-semibold text-ink">{i.code}</span>
+        <span className="rounded-full bg-accent-soft px-2 py-0.5 text-[12px] font-medium text-accent-text">{fmtMoney(i.amount)}</span>
+        <span className={cls("rounded-full px-2 py-0.5 text-[12px]", statusOf(i) === "可用" ? "bg-ok-soft text-ok-text" : "bg-sunken text-ink-3")}>{statusOf(i)}</span>
+        <span className="ml-auto flex gap-1">
+          <button type="button" className="min-h-8 rounded-lg px-2.5 text-[13px] text-ink-2 hover:bg-selected" onClick={() => copy(i.code, "兑换码已复制")}>
+            复制兑换码
+          </button>
+          {!i.revoked && (
+            <button type="button" className="min-h-8 rounded-lg px-2.5 text-[13px] text-danger hover:bg-selected" onClick={() => setRevoking(i)}>
+              作废
+            </button>
+          )}
+        </span>
+      </div>
+      <div className="mt-1 text-[12.5px] text-ink-3">
+        已兑换 {i.uses} / {i.maxUses}
+        {i.expiresAt ? ` · 有效期至 ${fmtDate(i.expiresAt)}` : ""}
+        {i.note ? ` · ${i.note}` : ""}
+        {i.usedBy?.length ? ` · 已兑换的：${i.usedBy.join("、")}` : ""}
+      </div>
+    </li>
+  );
+
+  return (
+    <div className="grid gap-5 lg:grid-cols-2">
+      <section className="rounded-2xl bg-panel px-4 py-4">
+        <h2 className="text-[16px] font-semibold text-ink">生成兑换码</h2>
+        <p className="mt-1 text-[13px] text-ink-3">同学在「余额与明细」里输入兑换码即可把面额加到余额（每个账号每个兑换码只能兑换一次）。兑换码可以自定义，也可以留空随机生成。</p>
+        <div className="mt-3 grid grid-cols-2 gap-2">
+          <div className="col-span-2">
+            <label className="xz-label" htmlFor="rd-code">兑换码（选填，留空随机生成）</label>
+            <input id="rd-code" className="xz-input font-mono" maxLength={32} value={customCode} onChange={(e) => setCustomCode(e.target.value)} placeholder="例如 WELCOME50（3–32 位字母、数字、下划线或短横线）" />
+          </div>
+          <div>
+            <label className="xz-label" htmlFor="rd-amount">面额（元）</label>
+            <input id="rd-amount" className="xz-input" inputMode="decimal" value={amountYuan} onChange={(e) => setAmountYuan(e.target.value)} placeholder="例如 5" />
+          </div>
+          <div>
+            <label className="xz-label" htmlFor="rd-max">人数上限</label>
+            <input id="rd-max" className="xz-input" inputMode="numeric" value={maxUses} onChange={(e) => setMaxUses(e.target.value)} />
+          </div>
+          <div>
+            <label className="xz-label" htmlFor="rd-exp">有效期至（选填）</label>
+            <input id="rd-exp" className="xz-input" type="date" value={expires} onChange={(e) => setExpires(e.target.value)} />
+          </div>
+          <div>
+            <label className="xz-label" htmlFor="rd-note">备注（选填）</label>
+            <input id="rd-note" className="xz-input" maxLength={80} value={note} onChange={(e) => setNote(e.target.value)} placeholder="只有管理员看得到" />
+          </div>
+        </div>
+        {error && <div role="alert" className="mt-2 rounded-xl bg-danger-soft px-3.5 py-2.5 text-[14px] text-danger-text">{error}</div>}
+        <div className="mt-3 flex justify-end">
+          <button type="button" disabled={busy} className="min-h-11 rounded-[10px] bg-accent px-5 text-[15px] text-on-accent disabled:opacity-60" onClick={create}>生成</button>
+        </div>
+      </section>
+      <section>
+        <h2 className="text-[15px] font-semibold text-ink">兑换码</h2>
+        {active.length === 0 && <p className="mt-2 text-[14px] text-ink-3">没有还能用的兑换码。</p>}
+        <ul className="mt-2 flex flex-col gap-2">{active.map(renderItem)}</ul>
+        {inactive.length > 0 && (
+          <details className="mt-3">
+            <summary className="cursor-pointer text-[13.5px] text-ink-3 hover:text-ink-2">还有 {inactive.length} 个已用完、过期或作废的</summary>
+            <ul className="mt-2 flex flex-col gap-2">{inactive.map(renderItem)}</ul>
+          </details>
+        )}
+      </section>
+
+      {created && (
+        <Dialog open onClose={() => setCreated(null)} label="兑换码已生成">
+          <div className="flex flex-col gap-3 p-1">
+            <h2 className="text-[17px] font-semibold text-ink">兑换码已生成</h2>
+            <div className="rounded-2xl bg-panel px-4 py-3 text-center">
+              <div className="font-mono text-[24px] font-bold tracking-wider text-ink">{created.code}</div>
+              <div className="mt-1 text-[13.5px] text-ink-3">面额 {fmtMoney(created.amount)}</div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button type="button" className="min-h-11 rounded-[10px] bg-sunken px-4 text-[15px] text-ink hover:bg-selected" onClick={() => setCreated(null)}>关闭</button>
+              <button type="button" className="min-h-11 rounded-[10px] bg-accent px-4 text-[15px] text-on-accent" onClick={() => copy(created.code, "兑换码已复制")}>复制兑换码</button>
+            </div>
+          </div>
+        </Dialog>
+      )}
+      <ConfirmDialog
+        open={!!revoking}
+        title={revoking ? `作废兑换码 ${revoking.code}？` : ""}
+        message="作废后不能再用它兑换余额；已经兑换过的余额不受影响。"
+        confirmText="作废"
+        danger
+        onCancel={() => setRevoking(null)}
+        onConfirm={async () => {
+          if (!revoking) return;
+          try {
+            await api(`/api/admin/redeem-codes/${encodeURIComponent(revoking.code)}`, { method: "DELETE" });
+            toast("兑换码已作废");
           } catch (e: any) {
             toast(e?.message || "作废失败", { danger: true });
           }

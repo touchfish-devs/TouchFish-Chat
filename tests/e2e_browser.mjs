@@ -210,6 +210,42 @@ await page.waitForTimeout(900);
 check('promoted via UI', (await row.innerText()).includes('管理员') && (await row.locator('button:has-text("取消管理员")').count()) === 1, await row.innerText());
 await page.screenshot({ path: shots + '69-admin-users.png' });
 
+// 6b. custom invite code + redeem codes via admin UI
+await page.locator('button[role="tab"]:has-text("邀请码")').click();
+await page.waitForTimeout(600);
+await page.fill('#iv-code', 'vip2026');
+await page.locator('button:text-is("生成")').click();
+await page.waitForTimeout(900);
+const invCreated = page.locator('[role="dialog"][aria-label="邀请码已生成"]');
+check('custom invite code via UI', (await invCreated.count()) === 1 && (await invCreated.innerText()).includes('VIP2026'), await invCreated.innerText().catch(() => ''));
+await page.keyboard.press('Escape');
+await page.waitForTimeout(400);
+
+await page.locator('button[role="tab"]:has-text("兑换码")').click();
+await page.waitForTimeout(600);
+await page.fill('#rd-code', 'welcome88');
+await page.fill('#rd-amount', '8');
+await page.locator('button:text-is("生成")').click();
+await page.waitForTimeout(900);
+const redeemCreated = page.locator('[role="dialog"][aria-label="兑换码已生成"]');
+check('redeem code created via UI', (await redeemCreated.count()) === 1 && (await redeemCreated.innerText()).includes('WELCOME88'), await redeemCreated.innerText().catch(() => ''));
+await redeemCreated.locator('button:has-text("关闭")').click();
+await page.waitForTimeout(300);
+await page.locator('nav[aria-label="侧栏"] button[aria-label="新建对话"]').click();
+await page.waitForTimeout(700);
+await page.locator('nav[aria-label="侧栏"] button:has-text("余额")').click();
+await page.waitForTimeout(600);
+const billDlg = page.locator('[role="dialog"][aria-label="余额与明细"]');
+check('billing modal has redeem input', (await billDlg.locator('input[aria-label="兑换码"]').count()) === 1);
+await billDlg.locator('input[aria-label="兑换码"]').fill('welcome88');
+await billDlg.locator('button:text-is("兑换")').click();
+await page.waitForTimeout(1100);
+const billText = await billDlg.innerText();
+check('redeem success recorded in ledger', billText.includes('兑换码') && billText.includes('WELCOME88'), billText.slice(0, 200));
+await page.screenshot({ path: shots + '70-redeem.png' });
+await billDlg.locator('button:has-text("关闭")').click();
+await page.waitForTimeout(400);
+
 // 7. reload persistent brand / manual
 await page.reload({ waitUntil: 'networkidle' });
 await page.waitForTimeout(1200);
