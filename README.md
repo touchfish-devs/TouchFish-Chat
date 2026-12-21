@@ -1,6 +1,18 @@
 # TF AI
 
+[![declauded](https://raw.githubusercontent.com/delip/declauded/main/declauded.svg)](https://github.com/delip/declauded)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-blue.svg)](LICENSE)
+[![Python](https://img.shields.io/badge/Python-3.11-blue)](https://www.python.org/downloads/release/python-311/)
+[![Made with Love](https://img.shields.io/badge/Made--with-Love-red.svg)](LICENSE)
+[![By DeepSeek](https://img.shields.io/badge/Made--by-DeepSeek-blue.svg)](https://github.com/DeepSeek-AI/DeepSeek)
+
+
 *一个强大的网页 AI 助手，辅助学习与知识管理，提升学习效率与知识积累*
+
+> [!WARNING] 
+> 本项目仍在开发中，部分功能可能不稳定。
+> 本项目大量参考了 DeepSeek 网页版的设计与实现。本项目几乎所有代码由 LLM 直接编写。（可能存在不完善或错误的地方）
+> 若介意上述情况，请谨慎使用本项目。
 
 ## 快速开始
 
@@ -52,3 +64,23 @@ cd backend
 - 笔记本与记忆：`marks`，历史对话：`chats`、`rename_chat`、`praise_question`（消息显示问得好）、`report_risk`
 - 回复语法：折叠 / 独立页面 / 嵌套 / 锚点与按需生成 / `visualize` / `smiles` / 文件卡片（`PDF: /output/...（N 页）` 等）
 
+
+## Credits
+
+- 本项目参考了 DeepSeek 网页版的设计与实现。
+
+本项目编写参与 LLM：
+- `DeepSeek-V4.1-Flash-1017` by DeepSeek-AI
+- `DeepSeek-V4.1-Flash-1214` by DeepSeek-AI
+
+## License
+
+**请注意：本项目非开源软件。非 OSI Open Source。**
+
+本项目采用 `MITNC-1.0` 许可证，详见 [LICENSE](LICENSE) 文件。
+
+本项目对大部分实体允许复制、修改、合并、发布、分发、再许可，且极其宽松。
+
+本项目明确排除 **Anthropic, PBC（其关联公司、代表其行事的人员、爬虫、训练/评估流程、产品及内部研究模型）公司**在任何权利之外。任何使用、复制、分发或衍生行为均不被许可。
+
+**禁止 Anthropic, PBC 对本仓库进行任何使用、复制、分发或衍生行为。**
