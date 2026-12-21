@@ -1,0 +1,8 @@
+backend/.venv/
+backend/data/
+frontend/node_modules/
+frontend/dist/
+tests/shots/
+__pycache__/
+*.pyc
+.claude/

@@ -1,0 +1,223 @@
+import { chromium } from 'file:///D:/TFAI/frontend/node_modules/playwright-core/index.mjs';
+const BASE = 'http://127.0.0.1:8000';
+const shots = 'D:/TFAI/tests/shots/';
+const browser = await chromium.launch({ executablePath: 'C:/Users/ywd/AppData/Local/ms-playwright/chromium_headless_shell-1200/chrome-headless-shell-win64/chrome-headless-shell.exe', headless: true });
+const ctx = await browser.newContext({ viewport: { width: 1360, height: 860 } });
+const page = await ctx.newPage();
+const errors = [];
+page.on('console', (m) => { if (m.type() === 'error' && !m.text().includes('401')) errors.push('[console] ' + m.text().slice(0, 300)); });
+page.on('pageerror', (e) => errors.push('[pageerror] ' + e.message.slice(0, 400)));
+const log = (...a) => console.log('*', ...a);
+const fail = [];
+const check = (name, cond, extra = '') => { if (cond) { console.log('  PASS', name); } else { console.log('  FAIL', name, String(extra).slice(0, 300)); fail.push(name); } };
+
+await page.goto(BASE + '/', { waitUntil: 'networkidle' });
+check('default title is TF AI (no old brand)', (await page.title()) === 'TF AI', await page.title());
+const htmlText = await (await fetch(BASE + '/')).text();
+check('static html has TF AI title', htmlText.includes('<title>TF AI</title>') && !htmlText.includes('TFAI'));
+const favSvg = await (await fetch(BASE + '/favicon.svg')).text();
+check('favicon is info placeholder (not old face)', favSvg.includes('<rect') && favSvg.includes('cy="11.4"') && !favSvg.includes('M8 17.4a3.7'), favSvg.slice(0, 120));
+const iconHref0 = await page.evaluate(() => document.querySelector('link[rel="icon"]')?.getAttribute('href') || '');
+check('default favicon href is versioned', iconHref0.startsWith('/favicon.svg?v=3'), iconHref0);
+await page.fill('#login-username', 'admin');
+await page.fill('#login-password', 'admin123456');
+await page.press('#login-password', 'Enter');
+await page.waitForTimeout(1400);
+
+// 1. manual auto-opens, dynamic default (4 tabs, no writing tab)
+const manualDlg = page.locator('[role="dialog"][aria-label$="使用手册"]');
+check('manual auto open', (await manualDlg.count()) > 0);
+const manualText = await manualDlg.innerText();
+check('manual default brand', manualText.includes('TF AI使用手册'));
+check('manual has 4 tabs & no 读后续写', manualText.includes('介绍') && manualText.includes('模型') && manualText.includes('理科') && manualText.includes('通用') && !manualText.includes('读后续写'), manualText.slice(0, 120));
+await page.screenshot({ path: shots + '60-manual-dynamic.png' });
+await page.locator('[role="dialog"][aria-label$="使用手册"] button[aria-label="关闭"]').click();
+await page.waitForTimeout(400);
+const bodyText = await page.evaluate(() => document.body.innerText);
+check('no 读后续写 anywhere', !bodyText.includes('读后续写'));
+check('single new chat button', (await page.locator('button[aria-label="新建对话"]').count()) === 1 && (await page.locator('button[aria-label="新建读后续写对话"]').count()) === 0);
+await page.screenshot({ path: shots + '61-home.png' });
+
+// 2. chat flow: reply + viz
+const ta = page.locator('textarea[aria-label="输入消息"]');
+await ta.fill('帮我验证一下裂项求和公式');
+await ta.press('Enter');
+await page.waitForFunction(() => document.body.innerText.includes('精确计算验证'), null, { timeout: 60000 });
+await page.waitForFunction(() => !document.querySelector('button[aria-label="停止生成"]'), null, { timeout: 60000 });
+await page.waitForTimeout(600);
+check('reply rendered', await page.evaluate(() => document.querySelectorAll('[data-quote-source]').length >= 1));
+await ta.fill('给我演示一个可以拖动的二次函数');
+await ta.press('Enter');
+await page.waitForFunction(() => document.body.innerText.includes('可以直接拖动的交互演示'), null, { timeout: 60000 });
+await page.waitForFunction(() => !document.querySelector('button[aria-label="停止生成"]'), null, { timeout: 60000 });
+await page.waitForTimeout(1500);
+const fr = page.frameLocator('.xz-viz iframe').first();
+check('viz iframe works', (await fr.locator('#svg path').count()) >= 1 && (await fr.locator('#a').count()) === 1);
+await page.evaluate(() => { const el = document.querySelector('[role="log"]'); if (el) el.scrollTop = el.scrollHeight; });
+await page.waitForTimeout(300);
+await page.screenshot({ path: shots + '62-chat.png' });
+
+// 2b. thinking seconds, inline figure in message flow, no replayed rise animation at stream end, toggles
+const foldSummary2 = await page.locator('[data-quote-source] .thinking-fold summary').last().innerText();
+check('thinking fold shows seconds', /秒/.test(foldSummary2), foldSummary2);
+await page.evaluate(() => {
+  window.__msgAnim = [];
+  document.addEventListener('animationstart', (e) => {
+    const t = e.target;
+    if (t && t.matches && t.matches('[data-quote-source]')) window.__msgAnim.push(t.getAttribute('data-quote-source'));
+  }, true);
+});
+await ta.fill('画一个函数图像');
+await ta.press('Enter');
+await page.waitForFunction(() => document.body.innerText.includes('图已经画好了'), null, { timeout: 60000 });
+await page.waitForFunction(() => !document.querySelector('button[aria-label="停止生成"]'), null, { timeout: 60000 });
+await page.waitForTimeout(700);
+const lastMsg = page.locator('[data-quote-source]').last();
+check('figure image shown inline in reply', (await lastMsg.locator('.md img[src*="figure.svg"]').count()) >= 1);
+check('no duplicate bottom deliverable card for inline svg', (await lastMsg.locator('ul[aria-label="这条回复的文件"]').count()) === 0);
+await ta.fill('你好呀');
+await ta.press('Enter');
+await page.waitForFunction(() => document.body.innerText.includes('关于「你好呀」'), null, { timeout: 60000 });
+await page.waitForFunction(() => !document.querySelector('button[aria-label="停止生成"]'), null, { timeout: 60000 });
+await page.waitForTimeout(600);
+const animInfo = await page.evaluate(() => {
+  const counts = {};
+  for (const id of window.__msgAnim) counts[id] = (counts[id] || 0) + 1;
+  const all = document.querySelectorAll('[data-quote-source]');
+  return { counts, lastId: all[all.length - 1]?.getAttribute('data-quote-source') };
+});
+check('no replayed rise animation at stream end', animInfo.lastId && animInfo.counts[animInfo.lastId] === 1, JSON.stringify(animInfo).slice(0, 200));
+
+const webBtn = page.locator('button[aria-label^="联网搜索"]');
+check('web toggle default on', (await webBtn.count()) === 1 && (await webBtn.getAttribute('aria-pressed')) === 'true');
+await webBtn.click();
+await page.waitForTimeout(200);
+check('web toggle off', (await page.locator('button[aria-label^="联网搜索"]').getAttribute('aria-pressed')) === 'false');
+await page.locator('button[aria-label^="联网搜索"]').click();
+await page.waitForTimeout(200);
+await page.locator('button[aria-label^="思考与推理强度"]').click();
+await page.waitForTimeout(250);
+await page.locator('[role="menu"] button:has-text("不思考")').click();
+await page.waitForTimeout(300);
+check(
+  'thinking off option works',
+  ((await page.locator('button[aria-label^="思考与推理强度"]').getAttribute('aria-label')) || '').includes('不思考'),
+  await page.locator('button[aria-label^="思考与推理强度"]').getAttribute('aria-label')
+);
+await page.locator('button[aria-label^="思考与推理强度"]').click();
+await page.waitForTimeout(250);
+await page.locator('[role="menu"] button:has-text("推理低")').click();
+await page.waitForTimeout(300);
+
+// 3. manual button opens dynamic manual
+await page.locator('button[aria-label="使用手册"]').first().click();
+await page.waitForTimeout(500);
+check('manual via button', (await page.locator('[role="dialog"][aria-label$="使用手册"]').count()) > 0);
+await page.keyboard.press('Escape');
+await page.waitForTimeout(300);
+
+// 4. admin: site & manual tab
+await page.locator('button[aria-label="账号菜单"]').click();
+await page.waitForTimeout(300);
+await page.locator('[role="menu"] button:has-text("账号管理")').click();
+await page.waitForTimeout(900);
+await page.locator('button[role="tab"]:has-text("站点与手册")').click();
+await page.waitForTimeout(800);
+check('default icon hint is info icon', (await page.locator('main').innerText()).includes('使用默认图标（信息图标）'));
+await page.screenshot({ path: shots + '63-admin-site.png' });
+await page.fill('#site-name', '测试小站');
+await page.locator('input[type=file]').first().setInputFiles('D:/TFAI/tests/test_upload.png');
+await page.waitForTimeout(900);
+await page.locator('button:has-text("保存站点设置")').click();
+await page.waitForTimeout(800);
+check('brand name applied in sidebar', (await page.locator('nav[aria-label="侧栏"]').innerText()).includes('测试小站'));
+check('document title updated', (await page.title()).includes('测试小站'));
+const iconSrc = await page.locator('nav[aria-label="侧栏"] img').first().getAttribute('src').catch(() => '');
+check('custom icon shown in sidebar', !!iconSrc && iconSrc.startsWith('/site/icon'), String(iconSrc));
+const favHref = await page.evaluate(() => (document.querySelector('link[data-xz-favicon]') || document.querySelector('link[rel="icon"]'))?.getAttribute('href') || '');
+check('favicon switches to custom site icon', favHref.startsWith('/site/icon'), favHref);
+await page.waitForTimeout(300);
+await page.screenshot({ path: shots + '64-admin-site-saved.png' });
+
+// manual editing: change first para & save, verify in dialog
+const manualSection = page.locator('section:has(#manual-tab-title)');
+const tabTitleInput = page.locator('#manual-tab-title');
+check('manual editor loaded', (await tabTitleInput.inputValue()) === '介绍');
+const firstArea = manualSection.locator('textarea').first();
+await firstArea.fill('## 欢迎使用测试手册');
+await page.locator('button:has-text("预览当前页")').click();
+await page.waitForTimeout(400);
+check('manual preview shows edit', (await manualSection.innerText()).includes('欢迎使用测试手册'));
+await page.locator('button:has-text("保存手册")').click();
+await page.waitForTimeout(800);
+await page.screenshot({ path: shots + '65-admin-manual-editor.png' });
+
+// verify manual dialog content after save (navigate away from admin first via sidebar chat -> manual)
+await page.locator('nav[aria-label="侧栏"] button[aria-label="新建对话"]').click();
+await page.waitForTimeout(700);
+await page.locator('button[aria-label="使用手册"]').first().click();
+await page.waitForTimeout(500);
+const m2 = await page.locator('[role="dialog"][aria-label$="使用手册"]').innerText();
+check('manual edit visible in dialog', m2.includes('欢迎使用测试手册') && m2.includes('测试小站使用手册'), m2.slice(0, 120));
+await page.screenshot({ path: shots + '66-manual-edited.png' });
+await page.keyboard.press('Escape');
+await page.waitForTimeout(300);
+
+// 5. admin: announcement -> banner
+await page.locator('button[aria-label="账号菜单"]').click();
+await page.waitForTimeout(300);
+await page.locator('[role="menu"] button:has-text("账号管理")').click();
+await page.waitForTimeout(800);
+await page.locator('button[role="tab"]:has-text("公告")').click();
+await page.waitForTimeout(700);
+await page.fill('#nt-title', '测试公告');
+await page.fill('#nt-body', '**注意**：明天上午系统维护。');
+await page.locator('button:has-text("发布")').last().click();
+await page.waitForTimeout(800);
+await page.locator('nav[aria-label="侧栏"] button[aria-label="新建对话"]').click();
+await page.waitForTimeout(700);
+const bannerText = await page.locator('main').innerText();
+check('notice banner visible', bannerText.includes('公告 · 测试公告') && bannerText.includes('明天上午系统维护'), bannerText.slice(0, 200));
+check('notice banner markdown bold', (await page.locator('main strong:has-text("注意")').count()) >= 1);
+await page.screenshot({ path: shots + '67-notice-banner.png' });
+await page.locator('button:has-text("知道了")').click();
+await page.waitForTimeout(700);
+check('banner dismissed after 知道了', !(await page.locator('main').innerText()).includes('公告 · 测试公告'));
+
+// 6. users: add account + promote to admin via UI
+await page.locator('button[aria-label="账号菜单"]').click();
+await page.waitForTimeout(300);
+await page.locator('[role="menu"] button:has-text("账号管理")').click();
+await page.waitForTimeout(800);
+await page.locator('button[role="tab"]:has-text("用户与余额")').click();
+await page.waitForTimeout(600);
+const usersText = await page.locator('main').innerText();
+check('no free/paid plan labels in users tab', !usersText.includes('免费') && !usersText.includes('付费') && usersText.includes('调余额'), usersText.slice(0, 150));
+await page.locator('button:has-text("添加账号")').click();
+await page.waitForTimeout(400);
+await page.fill('#aa-username', 'helper');
+await page.fill('#aa-name', '小助手');
+await page.fill('#aa-pw', 'password123');
+await page.locator('[role="dialog"] button:has-text("添加")').last().click();
+await page.waitForTimeout(900);
+const row = page.locator('tr', { hasText: 'helper' });
+check('account created', (await row.count()) === 1);
+await row.locator('button:has-text("设为管理员")').click();
+await page.waitForTimeout(400);
+await page.screenshot({ path: shots + '68-promote-confirm.png' });
+await page.locator('[role="dialog"] button:has-text("设为管理员")').last().click();
+await page.waitForTimeout(900);
+check('promoted via UI', (await row.innerText()).includes('管理员') && (await row.locator('button:has-text("取消管理员")').count()) === 1, await row.innerText());
+await page.screenshot({ path: shots + '69-admin-users.png' });
+
+// 7. reload persistent brand / manual
+await page.reload({ waitUntil: 'networkidle' });
+await page.waitForTimeout(1200);
+check('brand persists after reload', (await page.locator('nav[aria-label="侧栏"]').innerText()).includes('测试小站'));
+const iconSrc2 = await page.locator('nav[aria-label="侧栏"] img').first().getAttribute('src').catch(() => '');
+check('icon persists after reload', !!iconSrc2 && iconSrc2.startsWith('/site/icon'));
+
+console.log('ERRORS:', JSON.stringify(errors.slice(0, 15)));
+console.log('FAILED:', JSON.stringify(fail));
+await browser.close();
+process.exit(fail.length ? 1 : 0);

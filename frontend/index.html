@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#161618" media="(prefers-color-scheme: dark)" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="darkreader-lock" />
+    <title>TF AI</title>
+    <link rel="icon" href="/favicon.svg?v=3" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=3" />
+    <link rel="apple-touch-icon-precomposed" href="/apple-touch-icon.png?v=3" />
+    <meta name="apple-mobile-web-app-title" content="TF AI" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <script>
+      (function () {
+        var theme = null;
+        try { theme = localStorage.getItem("theme"); } catch (e) {}
+        if (theme !== "light" && theme !== "dark") theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+        document.documentElement.dataset.theme = theme;
+        if (/Android/i.test(navigator.userAgent) && matchMedia("(display-mode: browser)").matches) document.documentElement.dataset.tab = "";
+        if (window.CSS && CSS.highlights) {
+          var probe = document.createElement("style");
+          probe.textContent = ":root::highlight(probe){color:rgb(1, 2, 3)}";
+          document.head.appendChild(probe);
+          var inherits = false;
+          try { inherits = getComputedStyle(document.head, "::highlight(probe)").color === "rgb(1, 2, 3)"; } catch (e) {}
+          probe.remove();
+          if (!inherits) document.documentElement.dataset.highlightFlat = "";
+        }
+        // Apply the last-known site brand before first paint so the tab title never flashes the old name.
+        try {
+          var site = JSON.parse(localStorage.getItem("xz-site-cache") || "null");
+          if (site && typeof site.brandName === "string" && site.brandName) {
+            document.title = site.brandName;
+            var mt = document.querySelector('meta[name="apple-mobile-web-app-title"]');
+            if (mt) mt.setAttribute("content", site.brandName);
+          }
+          if (site && typeof site.brandIconUrl === "string" && site.brandIconUrl) {
+            document.querySelectorAll('link[rel="icon"], link[rel="shortcut icon"]').forEach(function (el) { el.href = site.brandIconUrl; });
+            document.querySelectorAll('link[rel="apple-touch-icon"], link[rel="apple-touch-icon-precomposed"]').forEach(function (el) { el.href = site.brandIconUrl; });
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

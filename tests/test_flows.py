@@ -1,0 +1,356 @@
+"""HTTP flow tests against the live backend: registration/invite, billing, 402, audit, branching, writing mode, uploads, notices, groups."""
+import io
+import json
+import sys
+
+import httpx
+
+BASE = "http://127.0.0.1:8000"
+FAIL = []
+
+
+def check(name, cond, extra=""):
+    if cond:
+        print("  PASS", name)
+    else:
+        print("  FAIL", name, str(extra)[:400])
+        FAIL.append(name)
+
+
+def client():
+    return httpx.Client(base_url=BASE, timeout=90)
+
+
+def login(c, u, p):
+    r = c.post("/auth/login", json={"username": u, "password": p})
+    return r
+
+
+def stream_send(c, chat_id, body):
+    events = []
+    with c.stream("POST", f"/api/chats/{chat_id}/messages", json=body) as r:
+        if r.status_code != 200:
+            return r.status_code, None, None
+        raw = "".join(r.iter_text())
+    for block in raw.split("\n\n"):
+        data = ""
+        for line in block.split("\n"):
+            if line.startswith("data:"):
+                data += line[5:].strip()
+        if data:
+            try:
+                events.append(json.loads(data))
+            except Exception:
+                pass
+    done = next((e for e in events if e.get("type") == "done"), None)
+    text = "".join(e.get("delta", "") for e in events if e.get("type") == "text-delta")
+    return 200, events, {"done": done, "text": text}
+
+
+admin = client()
+r = login(admin, "admin", "admin123456")
+check("admin login", r.status_code == 200 and r.json()["role"] == "admin")
+
+# --- invite + register ---
+r = admin.post("/api/admin/invites", json={"maxUses": 3, "gift": 5_000_000, "note": "测试"})
+check("create invite", r.status_code == 200 and r.json().get("code"), r.text)
+code = r.json()["code"]
+
+stu = client()
+r = stu.post("/auth/register", json={"username": "xiaoming", "displayName": "小明", "password": "password123", "code": code})
+check("register via invite", r.status_code == 200 and r.json()["balance"] == 5_000_000 and "plan" not in r.json(), r.text)
+me = stu.get("/auth/me").json()
+check("me after register", me["username"] == "xiaoming" and me["displayName"] == "小明")
+r = stu.post("/auth/register", json={"username": "xiaoming", "password": "password123", "code": code})
+check("duplicate register blocked", r.status_code == 409)
+
+# --- chat flow + billing ---
+chat = stu.post("/api/chats", json={"mode": "general"}).json()
+code_, events, res = stream_send(stu, chat["id"], {"parts": [{"type": "text", "text": "帮我画一个函数图像"}]})
+check("send & stream ok", code_ == 200 and res["done"], events[-1] if events else "")
+tool_events = [e for e in events if e.get("type") == "tool-start"]
+check("render_figure tool called", any(e["toolName"] == "render_figure" for e in tool_events), tool_events)
+detail = stu.get(f"/api/chats/{chat['id']}").json()
+check("chat has reply + title", len(detail["messages"]) == 2 and detail["chat"]["title"], detail["chat"])
+usage = detail["usage"]
+check("usage recorded", usage["input_tokens"] > 0 and usage["output_tokens"] > 0 and usage["calls"] >= 2, usage)
+me2 = stu.get("/auth/me").json()
+check("balance deducted", me2["balance"] < 5_000_000 and me2["balance"] == 5_000_000 - usage["charged_micro"], (me2["balance"], usage))
+billing = stu.get("/api/billing").json()
+check("billing days lists chat", any(c["chatId"] == chat["id"] for d in billing["days"] for c in d["chats"]), str(billing["days"])[:200])
+cu = stu.get(f"/api/chats/{chat['id']}/usage").json()
+msg0 = cu["messages"][0]
+check("chat usage details", msg0["inputTokens"] > 0 and "cacheMissTokens" in msg0 and "cacheReadTokens" in msg0 and len(msg0["calls"]) >= 2, str(msg0)[:250])
+check("usage has cache hit/miss", any(e["cacheReadTokens"] > 0 for e in cu["events"]), str(cu["events"])[:200])
+
+# --- upload + attachment + export ---
+from PIL import Image
+
+buf = io.BytesIO()
+Image.new("RGB", (64, 48), (255, 0, 0)).save(buf, "PNG")
+r = stu.post("/api/upload", files={"file": ("red.png", buf.getvalue(), "image/png")}, data={"chatId": chat["id"]})
+check("upload png", r.status_code == 200 and r.json()["path"].startswith("uploads/"), r.text)
+up = r.json()
+r = stu.post("/api/upload", files={"file": ("bad.exe", b"MZ", "application/octet-stream")})
+check("upload rejects exe", r.status_code == 415)
+
+code2, events2, res2 = stream_send(stu, chat["id"], {"parts": [{"type": "file", "path": up["path"], "url": up["url"], "filename": up["filename"], "mediaType": "image/png"}, {"type": "text", "text": "看看这张图"}]})
+check("send with attachment", code2 == 200 and res2["done"] and len(res2["text"]) > 10, res2["text"][:80])
+
+# upload md and export pdf
+md_bytes = "# 导出测试\n\n行内公式 $x^2+1$。\n\n$$\n\\sum_{k=1}^n k = n(n+1)/2\n$$\n\n- 条目\n".encode("utf-8")
+r = stu.post("/api/upload", files={"file": ("note.md", md_bytes, "text/markdown")})
+md_path = r.json()["path"]
+r = stu.post("/api/export", json={"path": md_path, "format": "pdf"})
+check("api export pdf", r.status_code == 200 and r.json()["path"].endswith(".pdf"), r.text)
+pdf_raw = stu.get("/api/files/raw", params={"path": r.json()["path"]})
+check("pdf downloadable", pdf_raw.status_code == 200 and pdf_raw.content[:4] == b"%PDF", pdf_raw.content[:10])
+r = stu.get("/api/files", params={"dir": "", "recursive": 1})
+check("files listing", any(f["path"] == up["path"] for f in r.json()) and any(f["path"] == md_path for f in r.json()), str(r.json())[:200])
+r = stu.delete("/api/files", params={"path": md_path})
+check("delete file", r.status_code == 200)
+
+# --- insufficient balance & 402 ---
+me3 = stu.get("/auth/me").json()
+r = admin.post("/api/admin/users/xiaoming/balance", json={"amount": -me3["balance"], "kind": "adjust", "note": "清零测试"})
+check("admin zero balance", r.status_code == 200 and r.json()["balance"] == 0, r.text)
+r = stu.post(f"/api/chats/{chat['id']}/messages", json={"parts": [{"type": "text", "text": "你好"}]})
+check("402 when balance empty", r.status_code == 402 and "balance" in r.text, r.text[:150])
+r = admin.post("/api/admin/users/xiaoming/balance", json={"amount": 10_000_000, "kind": "topup", "note": "补充"})
+check("admin add balance", r.status_code == 200 and r.json()["balance"] == 10_000_000)
+code3, events3, res3 = stream_send(stu, chat["id"], {"parts": [{"type": "text", "text": "现在还能用吗"}]})
+check("works after top-up", code3 == 200 and res3["done"], str(res3)[:100])
+
+# --- branching edit ---
+detail = stu.get(f"/api/chats/{chat['id']}").json()
+first_user = next(m for m in detail["messages"] if m["role"] == "user")
+code4, events4, res4 = stream_send(stu, chat["id"], {"parts": [{"type": "text", "text": "改写后的问题：验证一下裂项求和"}], "editOf": first_user["id"]})
+check("edit resend ok", code4 == 200 and res4["done"], str(res4)[:100])
+detail2 = stu.get(f"/api/chats/{chat['id']}").json()
+users = [m for m in detail2["messages"] if m["role"] == "user"]
+check("branch path replaced", len(users) == 1 and users[0]["id"] != first_user["id"] and users[0]["parts"][0]["text"].startswith("改写后的问题"), users)
+new_id = users[0]["id"]
+vers = detail2["branches"].get(new_id)
+check("version siblings listed", vers and first_user["id"] in vers and new_id in vers and len(vers) == 2, vers)
+sw = stu.post(f"/api/chats/{chat['id']}/switch", json={"messageId": first_user["id"]}).json()
+check("switch back shows old exchange", any(m["role"] == "assistant" for m in sw["messages"]) and sw["messages"][0]["id"] == first_user["id"], [m["id"] for m in sw["messages"]][:4])
+sw2 = stu.post(f"/api/chats/{chat['id']}/switch", json={"messageId": new_id}).json()
+check("switch forward works", sw2["messages"][0]["id"] == new_id)
+
+# --- groups ---
+r = stu.post("/api/groups", json={"title": "数学复习", "chatIds": [chat["id"]]})
+check("create group", r.status_code == 200 and r.json()["id"], r.text)
+gid = r.json()["id"]
+lst = stu.get("/api/chats").json()
+check("chat grouped", any(c["groupId"] == gid for c in lst["chats"] if c["id"] == chat["id"]), str(lst["groups"]))
+r = stu.patch(f"/api/groups/{gid}", json={"title": "数学专题"})
+check("rename group", r.json()["title"] == "数学专题")
+r = stu.delete(f"/api/groups/{gid}")
+check("dissolve group", r.status_code == 200)
+lst = stu.get("/api/chats").json()
+check("chat ungrouped", next(c for c in lst["chats"] if c["id"] == chat["id"])["groupId"] is None)
+
+# --- search ---
+r = stu.get("/api/chats/search", params={"q": "裂项"})
+check("chat search hits", r.status_code == 200 and any(h["id"] == chat["id"] for h in r.json()["hits"]), r.text[:200])
+
+# --- audit ---
+r = admin.get("/api/admin/audit/users")
+xrow = next((u for u in r.json()["users"] if u["username"] == "xiaoming"), None)
+check("audit users", xrow and xrow["chatCount"] >= 1 and xrow["inputTokens"] > 0, str(xrow)[:200])
+r = admin.get("/api/admin/audit/chats", params={"username": "xiaoming"})
+check("audit chats", r.status_code == 200 and len(r.json()["chats"]) >= 1, r.text[:150])
+ac = next(c for c in r.json()["chats"] if c["id"] == chat["id"])
+r = admin.get(f"/api/admin/audit/chats/{chat['id']}")
+adet = r.json()
+check("audit detail", r.status_code == 200 and adet["owner"] == "xiaoming" and len(adet["messages"]) >= 2 and adet["totals"]["inputTokens"] > 0, str(adet.get("totals")))
+check("audit usage by message", len(adet["usageByMessage"]) >= 1 and len(adet["events"]) >= 1)
+r = admin.get(f"/api/admin/audit/chats/{chat['id']}", params={"username": "admin"})
+check("audit detail wrong owner rejected", r.status_code == 404)
+r = stu.get("/api/admin/audit/users")
+check("student blocked from admin", r.status_code == 403)
+
+# --- notices ---
+r = admin.post("/api/admin/notices", json={"title": "系统通知", "body": "明天维护", "username": "xiaoming"})
+check("send notice", r.status_code == 200)
+nl = stu.get("/api/notices").json()
+check("student sees notice unread", nl["unread"] == 1 and nl["notices"][0]["title"] == "系统通知" and nl["notices"][0]["read"] is False, nl)
+stu.post("/api/notices/read", json={"upTo": nl["notices"][0]["id"]})
+nl2 = stu.get("/api/notices").json()
+check("notice read", nl2["unread"] == 0 and nl2["notices"][0]["read"] is True, nl2)
+admin.post(f"/api/admin/notices/{r.json()['id']}/retract")
+check("notice retracted", len(stu.get("/api/notices").json()["notices"]) == 0)
+
+# --- model config admin ---
+r = admin.get("/api/admin/models")
+check("admin models list", r.status_code == 200 and any(m["id"] == "demo" for m in r.json()["models"]), r.text[:150])
+r = admin.post("/api/admin/providers", json={"name": "测试接口", "type": "openai", "baseUrl": "http://127.0.0.1:1/v1", "apiKey": "sk-secret-123456"})
+check("create provider", r.status_code == 200 and r.json()["apiKeyHint"].endswith("3456") and "secret" not in json.dumps(r.json()), r.text)
+pid = r.json()["id"]
+r = admin.post("/api/admin/models", json={"id": "second", "label": "第二模型", "providerId": pid, "upstreamName": "gpt-x", "enabled": True, "supportsReasoning": True, "prices": {"input": "1", "output": "2", "cacheRead": "0.5", "cacheWrite5m": "1", "cacheWrite1h": "1"}})
+check("create model", r.status_code == 200 and r.json()["label"] == "第二模型", r.text[:200])
+um = stu.get("/api/models").json()
+check("user sees enabled models", len(um["models"]) == 2 and any(m["label"] == "第二模型" for m in um["models"]), um["models"])
+r = admin.post("/api/admin/models/second/test")
+check("test unreachable provider fails gracefully", r.status_code == 200 and r.json().get("ok") is False, r.text[:150])
+r = admin.patch("/api/admin/models/second", json={"enabled": False})
+um = stu.get("/api/models").json()
+check("disabled model hidden", len(um["models"]) == 1)
+r = admin.delete(f"/api/admin/providers/{pid}")
+check("provider delete blocked while models exist", r.status_code == 409)
+admin.delete("/api/admin/models/second")
+r = admin.delete(f"/api/admin/providers/{pid}")
+check("provider deleted", r.status_code == 200)
+r = admin.put("/api/admin/config", json={"markup": 2})
+check("markup saved", r.status_code == 200)
+b2 = stu.get("/api/billing").json()
+check("billing reflects config", b2["balance"] == stu.get("/auth/me").json()["balance"], "balance changed after markup only")
+pre = stu.get("/auth/me").json()["balance"]
+pre_cost = stu.get(f"/api/chats/{chat['id']}/usage").json()["totals"]["cost_micro"]
+code6, events6, res6 = stream_send(stu, chat["id"], {"parts": [{"type": "text", "text": "再验证一下裂项求和"}]})
+post = stu.get("/auth/me").json()["balance"]
+cu2 = stu.get(f"/api/chats/{chat['id']}/usage").json()
+delta_cost = cu2["totals"]["cost_micro"] - pre_cost
+delta_charged = pre - post
+check("markup doubles charge", delta_cost > 0 and abs(delta_charged - delta_cost * 2) <= 2 and abs((cu2["totals"]["charged_micro"] - cu2["totals"]["cost_micro"]) - delta_cost) <= 2, (pre, post, delta_cost, delta_charged, cu2["totals"]))
+admin.put("/api/admin/config", json={"markup": 1})
+
+# --- deepseek search config + effort off + web toggle ---
+sd = admin.get("/api/admin/models").json().get("search") or {}
+check("admin search settings default", sd.get("deepseekApiKeySet") is False and sd.get("deepseekNativeTools") is True and sd.get("deepseekApiBase") == "https://api.deepseek.com", sd)
+r = admin.put("/api/admin/config", json={"deepseekApiKey": "sk-ds-flow-1234", "deepseekApiBase": "https://api.deepseek.com", "deepseekNativeTools": False})
+check("save deepseek search config", r.status_code == 200, r.text)
+sd2 = admin.get("/api/admin/models").json().get("search") or {}
+check(
+    "deepseek key stored masked",
+    sd2.get("deepseekApiKeySet") is True and sd2.get("deepseekApiKeyHint", "").endswith("1234")
+    and "sk-ds-flow" not in json.dumps(sd2) and sd2.get("deepseekNativeTools") is False,
+    sd2,
+)
+r = admin.put("/api/admin/config", json={"deepseekApiBase": "ftp://bad"})
+check("deepseek base validated", r.status_code == 400, r.text[:100])
+r = admin.put("/api/admin/config", json={"deepseekApiKeyClear": True, "deepseekNativeTools": True})
+sd3 = admin.get("/api/admin/models").json().get("search") or {}
+check("deepseek key cleared", sd3.get("deepseekApiKeySet") is False and sd3.get("deepseekNativeTools") is True, sd3)
+r = stu.patch(f"/api/chats/{chat['id']}", json={"effort": "off"})
+check("effort off accepted", r.status_code == 200 and r.json()["effort"] == "off", r.text[:200])
+stu.patch(f"/api/chats/{chat['id']}", json={"effort": "low"})
+code_ws, ev_ws, res_ws = stream_send(stu, chat["id"], {"parts": [{"type": "text", "text": "帮我搜索一下今天的新闻"}], "webSearch": False})
+tr_ws = [e for e in (ev_ws or []) if e.get("type") == "tool-result" and e.get("toolName") == "web_search"]
+check("webSearch off blocks web_search", code_ws == 200 and res_ws["done"] and tr_ws and tr_ws[0]["state"] == "output-error", str(tr_ws)[:200])
+
+# --- wallet-only: zero balance blocked (402) + top-up + disable user ---
+r = admin.post("/api/admin/users", json={"username": "free1", "displayName": "余额同学", "password": "password123", "role": "student"})
+check("admin create zero-balance user", r.status_code == 200)
+f = client()
+r = login(f, "free1", "password123")
+check("zero-balance user login", r.status_code == 200 and r.json()["balance"] == 0 and "plan" not in r.json(), r.text[:150])
+fc = f.post("/api/chats", json={"mode": "general"}).json()
+c7, e7, r7 = stream_send(f, fc["id"], {"parts": [{"type": "text", "text": "你好"}]})
+check("zero balance blocked with 402", c7 == 402, str(c7))
+r = admin.post("/api/admin/users/free1/balance", json={"amount": 2_000_000, "kind": "topup", "note": "测试"})
+check("admin top-up balance", r.status_code == 200, r.text[:120])
+c7b, e7b, r7b = stream_send(f, fc["id"], {"parts": [{"type": "text", "text": "你好"}]})
+check("user with balance can chat", c7b == 200 and r7b["done"])
+fu = f.get(f"/api/chats/{fc['id']}/usage").json()
+me_f = f.get("/auth/me").json()
+check("wallet deduction applied", fu["totals"]["charged_micro"] > 0 and me_f["balance"] == 2_000_000 - fu["totals"]["charged_micro"], (me_f, fu["totals"]))
+r = admin.patch("/api/admin/users/free1", json={"disabled": True, "disabledReason": "测试停用"})
+check("disable user", r.status_code == 200)
+r = login(f, "free1", "password123")
+check("disabled login 403", r.status_code == 403 and "测试停用" in r.text, r.text[:120])
+r = admin.patch("/api/admin/users/free1", json={"disabled": False})
+check("re-enable user", r.status_code == 200 and login(f, "free1", "password123").status_code == 200)
+r = admin.patch("/api/admin/users/free1", json={"password": "newpass456"})
+check("reset password", r.status_code == 200 and login(f, "free1", "newpass456").status_code == 200)
+
+# --- mock triggers marks tool ---
+code8, events8, res8 = stream_send(stu, chat["id"], {"parts": [{"type": "text", "text": "再读一下笔记列表"}]})
+m8 = stu.get(f"/api/chats/{chat['id']}").json()["messages"][-1]
+tool_names = [p["toolName"] for p in m8["parts"] if p["type"] == "tool"]
+check("mock triggers marks tool", "marks" in tool_names, tool_names)
+
+# --- initial balance on registration ---
+r = admin.put("/api/admin/config", json={"registerGift": 3_000_000})
+check("set initial balance", r.status_code == 200)
+nb = client()
+r = nb.post("/auth/register", json={"username": "newbie", "displayName": "新同学", "password": "password123"})
+check("open register gets initial balance", r.status_code == 200 and r.json()["balance"] == 3_000_000, r.text)
+led = nb.get("/api/billing").json()["credits"]
+check("initial balance ledger", any(c["kind"] == "gift" and c["amount"] == 3_000_000 and "初始余额" in c["note"] for c in led), led)
+r = admin.post("/api/admin/invites", json={"maxUses": 2, "gift": 0})
+code0 = r.json()["code"]
+nb2 = client()
+r = nb2.post("/auth/register", json={"username": "invitee", "displayName": "invited", "password": "password123", "code": code0})
+check("invite gift 0 falls back to initial balance", r.status_code == 200 and r.json()["balance"] == 3_000_000, r.text)
+r = admin.post("/api/admin/invites", json={"maxUses": 2, "gift": 8_000_000})
+code8b = r.json()["code"]
+nb3 = client()
+r = nb3.post("/auth/register", json={"username": "invitee2", "password": "password123", "code": code8b})
+check("invite gift overrides initial balance", r.status_code == 200 and r.json()["balance"] == 8_000_000, r.text)
+admin.put("/api/admin/config", json={"registerGift": 0})
+
+# --- site & manual ---
+anon = client()
+r = anon.get("/api/site")
+site0 = r.json()
+check("public site defaults", r.status_code == 200 and site0["brandName"] == "TF AI" and len(site0["manual"]["tabs"]) >= 4 and "TF AI" in json.dumps(site0["manual"], ensure_ascii=False), str(site0)[:150])
+new_manual = {"tabs": [
+    {"title": "介绍", "blocks": [
+        {"type": "para", "text": "## 欢迎使用测试站"},
+        {"type": "para", "text": "这是段落"},
+        {"type": "card", "title": "卡片一", "text": "卡片内容"},
+        {"type": "cards", "items": [{"title": "甲", "text": "内容甲"}, {"title": "乙", "text": "内容乙"}]},
+    ]},
+    {"title": "进阶", "blocks": [{"type": "para", "text": "第二页"}]},
+]}
+r = admin.put("/api/admin/site", json={"brandName": "测试小站", "manual": new_manual})
+check("admin save site", r.status_code == 200 and r.json()["brandName"] == "测试小站" and len(r.json()["manual"]["tabs"]) == 2, r.text[:200])
+r = anon.get("/api/site")
+check("public site updated", r.json()["brandName"] == "测试小站" and r.json()["manual"]["tabs"][0]["blocks"][2]["title"] == "卡片一", str(r.json())[:200])
+r = admin.put("/api/admin/site", json={"manual": {"tabs": []}})
+check("empty manual rejected", r.status_code == 400)
+r = admin.put("/api/admin/site", json={"brandName": ""})
+check("empty brand rejected", r.status_code == 400)
+r = stu.put("/api/admin/site", json={"brandName": "x"})
+check("student cannot edit site", r.status_code == 403)
+# icon upload
+from PIL import Image as _Img
+import io as _io
+_ib = _io.BytesIO()
+_Img.new("RGB", (32, 32), (20, 120, 220)).save(_ib, "PNG")
+r = admin.post("/api/admin/site/icon", files={"file": ("logo.png", _ib.getvalue(), "image/png")})
+check("upload site icon", r.status_code == 200 and r.json()["url"].startswith("/site/icon"), r.text)
+icon_url = r.json()["url"]
+r = anon.get(icon_url)
+check("public site icon served", r.status_code == 200 and r.content[:4] == b"\x89PNG", str(r.status_code))
+check("site icon url saved", anon.get("/api/site").json()["brandIconUrl"].startswith("/site/icon"))
+r = admin.post("/api/admin/site/icon", files={"file": ("bad.exe", b"MZ", "application/octet-stream")})
+check("site icon rejects bad type", r.status_code == 400)
+
+# --- promote / demote admins ---
+r = admin.patch("/api/admin/users/xiaoming", json={"role": "admin"})
+check("promote user to admin", r.status_code == 200)
+check("promoted user can access admin", stu.get("/api/admin/users").status_code == 200)
+r = stu.patch("/api/admin/users/xiaoming", json={"role": "student"})
+check("cannot demote self", r.status_code == 400 and "自己" in r.text, r.text[:120])
+r = admin.patch("/api/admin/users/admin", json={"role": "student"})
+check("cannot demote self admin", r.status_code == 400)
+r = admin.patch("/api/admin/users/xiaoming", json={"role": "student"})
+check("demote back", r.status_code == 200 and stu.get("/api/admin/users").status_code == 403)
+
+# --- CLI promote_admin ---
+import subprocess, os as _os
+_env = dict(_os.environ)
+_env["PYTHONIOENCODING"] = "utf-8"
+r = subprocess.run([sys.executable, "promote_admin.py", "free1"], cwd="D:/TFAI/backend", capture_output=True, text=True, encoding="utf-8", env=_env)
+check("cli promote_admin", "已把 free1 设为管理员" in r.stdout, r.stdout + r.stderr)
+check("cli promoted role", f.get("/auth/me").json()["role"] == "admin")
+r = subprocess.run([sys.executable, "promote_admin.py", "free1", "--revoke"], cwd="D:/TFAI/backend", capture_output=True, text=True, encoding="utf-8", env=_env)
+check("cli revoke_admin", "已取消 free1 的管理员身份" in r.stdout and f.get("/auth/me").json()["role"] == "student", r.stdout + r.stderr)
+r = subprocess.run([sys.executable, "promote_admin.py", "nobody"], cwd="D:/TFAI/backend", capture_output=True, text=True, encoding="utf-8", env=_env)
+check("cli missing user", "找不到账号" in r.stdout and r.returncode == 1, r.stdout)
+
+print()
+print("TOTAL FAILURES:", len(FAIL), FAIL)
+sys.exit(1 if FAIL else 0)
