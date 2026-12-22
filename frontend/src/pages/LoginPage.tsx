@@ -52,8 +52,13 @@ export function LoginPage() {
       useApp.getState().loadMemorySummary().catch(() => {}),
       useApp.getState().loadNotices().catch(() => {}),
     ]);
-    navigate("/", { replace: true });
-    if (!user.guideRead) {
+    let nextPath = "/";
+    try {
+      const n = new URLSearchParams(window.location.search).get("next") || "";
+      if (n.startsWith("/") && !n.startsWith("//")) nextPath = n;
+    } catch {}
+    navigate(nextPath, { replace: true });
+    if (!user.guideRead && nextPath === "/") {
       useApp.getState().openManual({ tab: 0, visitor: false });
     }
   };

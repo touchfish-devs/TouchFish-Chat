@@ -70,10 +70,26 @@ async def list_files(request: Request, dir: str = "", recursive: int = 0):
 
 
 @router.get("/api/files/raw")
-async def raw_file(request: Request, path: str = "", download: int = 0):
-    user = get_current_user(request)
+async def raw_file(request: Request, path: str = "", download: int = 0, share: str = ""):
+    owner = None
+    if share:
+        # shared conversation snapshots may be viewed anonymously; only files referenced by the share are exposed
+        with get_db() as conn:
+            srow = conn.execute("SELECT * FROM chat_shares WHERE id=? AND revoked=0", (share,)).fetchone()
+        if not srow:
+            raise ApiError(404, "分享链接不存在或已撤销")
+        try:
+            rel_shared = ws.normalize_rel(path)
+        except ValueError:
+            raise ApiError(400, "路径不合法")
+        if rel_shared not in set(json_loads(srow["files"], [])):
+            raise ApiError(403, "该文件不在此分享中")
+        owner = srow["username"]
+    if owner is None:
+        user = get_current_user(request)
+        owner = user["username"]
     try:
-        p = ws.abs_path(user["username"], path)
+        p = ws.abs_path(owner, path)
     except ValueError:
         raise ApiError(400, "路径不合法")
     if not p.is_file():

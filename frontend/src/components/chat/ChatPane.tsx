@@ -8,10 +8,11 @@ import { toast, useApp } from "../../store";
 import type { Chat, ChatDetail, Message, ModelInfo, ModePolicy } from "../../types";
 import { AssistantMessage } from "./AssistantMessage";
 import { Composer, EFFORT_IDS, effortLabel, type PendingFile, type PendingQuote, type PendingSteer } from "../Composer";
+import { SearchDialog } from "../SearchDialog";
 import { PageDialog, type PageNode, type PageStackEntry } from "./PageDialog";
 import { SelectionToolbar, applyHighlightsToDom } from "./SelectionToolbar";
 import { UserMessage } from "./UserMessage";
-import { IconArrowDown, IconArrowUp, IconBook, IconCheckCircle, IconChevronRight, IconCircle, IconFolder, IconFullscreen, IconMinimize, IconPanelLeftOpen, IconShot, IconX } from "../icons";
+import { IconArrowDown, IconArrowUp, IconBook, IconCheckCircle, IconChevronRight, IconCircle, IconFolder, IconFullscreen, IconMinimize, IconPanelLeftOpen, IconSearch, IconShot, IconX } from "../icons";
 import { CheckCircle, Spinner } from "../ui";
 import { ToastHost } from "../ui";
 
@@ -144,6 +145,7 @@ export function ChatPane({ routeChatId }: { routeChatId: string | null }) {
     });
   };
   const [pageStack, setPageStack] = useState<PageStackEntry[]>([]);
+  const [searchOpen, setSearchOpen] = useState(false);
   const [longShot, setLongShot] = useState(false);
   const [atBottom, setAtBottom] = useState(true);
   const [dragOver, setDragOver] = useState(false);
@@ -301,6 +303,18 @@ export function ChatPane({ routeChatId }: { routeChatId: string | null }) {
       });
     }
   }, [composerInject?.seq]);
+
+  // Ctrl/Cmd+K opens the conversation search dialog
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === "k" || e.key === "K")) {
+        e.preventDefault();
+        setSearchOpen(true);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   // intent FLIP animation
   useEffect(() => {
@@ -828,6 +842,16 @@ export function ChatPane({ routeChatId }: { routeChatId: string | null }) {
         <div className="ml-auto flex shrink-0 items-center gap-0.5">
           <button
             type="button"
+            aria-label="搜索对话"
+            title="搜索对话（Ctrl+K）"
+            onClick={() => setSearchOpen(true)}
+            className="flex min-h-10 items-center gap-1 rounded-lg px-2.5 text-[14px] text-ink-2 hover:bg-sunken hover:text-ink"
+          >
+            <IconSearch size={18} />
+            <span className="hidden sm:inline">搜索</span>
+          </button>
+          <button
+            type="button"
             aria-label="使用手册"
             title="使用手册"
             onClick={() => setUi({ manualOpen: true, manualTab: 0, manualVisitor: false })}
@@ -1083,6 +1107,7 @@ export function ChatPane({ routeChatId }: { routeChatId: string | null }) {
         }}
       />
 
+      <SearchDialog open={searchOpen} onClose={() => setSearchOpen(false)} />
       <ToastHost />
     </div>
   );

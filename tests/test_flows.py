@@ -336,6 +336,72 @@ check("revoked redeem code rejected", r.status_code == 400 and "作废" in r.tex
 r = stu.post("/api/admin/redeem-codes", json={"amount": 1_000_000})
 check("student cannot create redeem code", r.status_code == 403, str(r.status_code))
 
+# --- chat sharing ---
+r = stu.get(f"/api/chats/{chat['id']}/share")
+check("no share initially", r.status_code == 200 and r.json()["share"] is None, r.text[:120])
+r = stu.post(f"/api/chats/{chat['id']}/share", json={"allowFork": True})
+check("create share", r.status_code == 200 and r.json()["id"].startswith("s_") and r.json()["allowFork"] is True, r.text[:200])
+sid = r.json()["id"]
+anon2 = client()
+r = anon2.get(f"/api/shares/{sid}")
+sd = r.json()
+check("public share view without login", r.status_code == 200 and sd["title"] and len(sd["messages"]) >= 2 and sd["allowFork"] is True, r.text[:200])
+check("public share omits internals", "files" not in sd and "chatId" not in sd, str(list(sd.keys())))
+r2 = stu.post(f"/api/chats/{chat['id']}/share", json={"allowFork": True})
+sid2 = r2.json()["id"]
+check(
+    "new share snapshot revokes old link",
+    sid2 != sid and anon2.get(f"/api/shares/{sid}").status_code == 404 and anon2.get(f"/api/shares/{sid2}").status_code == 200,
+    str(r2.status_code),
+)
+sid = sid2
+r = stu.get(f"/api/chats/{chat['id']}/share")
+check("owner sees active share", r.status_code == 200 and r.json()["share"]["id"] == sid, r.text[:150])
+r = c_cust.patch(f"/api/shares/{sid}", json={"allowFork": False})
+check("non-owner cannot patch share", r.status_code == 403, r.text[:120])
+r = c_cust.delete(f"/api/shares/{sid}")
+check("non-owner cannot revoke share", r.status_code == 403, r.text[:120])
+r = stu.patch(f"/api/shares/{sid}", json={"allowFork": False})
+check("toggle fork off", r.status_code == 200 and r.json()["allowFork"] is False, r.text[:150])
+r = c_cust.post(f"/api/shares/{sid}/fork", json={})
+check("fork blocked when disabled", r.status_code == 400 and "继续对话" in r.text, r.text[:120])
+stu.patch(f"/api/shares/{sid}", json={"allowFork": True})
+r = anon2.post(f"/api/shares/{sid}/fork", json={})
+check("anonymous fork needs login", r.status_code == 401, str(r.status_code))
+r = c_cust.post(f"/api/shares/{sid}/fork", json={})
+check("fork creates chat", r.status_code == 200 and r.json().get("chatId"), r.text[:150])
+new_chat_id = r.json()["chatId"]
+d = c_cust.get(f"/api/chats/{new_chat_id}").json()
+check("forked chat copies messages", len(d["messages"]) == len(sd["messages"]) and d["chat"]["title"] == sd["title"], str(d.get("chat")))
+before_n = len(d["messages"])
+code_f, ev_f, res_f = stream_send(c_cust, new_chat_id, {"parts": [{"type": "text", "text": "继续追问"}]})
+after_f = c_cust.get(f"/api/chats/{new_chat_id}").json()["messages"]
+check("forked chat can continue", code_f == 200 and res_f["done"] and len(after_f) == before_n + 2, str(res_f)[:100])
+check("original chat unaffected by fork", stu.get(f"/api/chats/{chat['id']}").status_code == 200)
+r = stu.delete(f"/api/shares/{sid}")
+check("revoke share", r.status_code == 200)
+check("revoked share not accessible", anon2.get(f"/api/shares/{sid}").status_code == 404)
+check("fork revoked share rejected", c_cust.post(f"/api/shares/{sid}/fork", json={}).status_code == 404)
+check("unknown share 404", anon2.get("/api/shares/s_doesnotexist").status_code == 404)
+
+# --- share file access: only referenced files are exposed, fork copies them ---
+up2 = stu.post("/api/upload", files={"file": ("share.png", buf.getvalue(), "image/png")}).json()
+chat2 = stu.post("/api/chats", json={"mode": "general"}).json()
+stream_send(stu, chat2["id"], {"parts": [{"type": "file", "path": up2["path"], "url": up2["url"], "filename": up2["filename"], "mediaType": "image/png"}, {"type": "text", "text": "看这张图"}], "webSearch": False})
+sh2 = stu.post(f"/api/chats/{chat2['id']}/share", json={"allowFork": True}).json()
+r = anon2.get("/api/files/raw", params={"path": up2["path"], "share": sh2["id"]})
+check("shared image accessible anonymously via share", r.status_code == 200 and r.content[:4] == b"\x89PNG", str(r.status_code))
+r = anon2.get("/api/files/raw", params={"path": "uploads/not-in-share.png", "share": sh2["id"]})
+check("unrelated file not exposed via share", r.status_code == 403, str(r.status_code))
+r = anon2.get("/api/files/raw", params={"path": up2["path"]})
+check("file raw still requires login without share", r.status_code == 401, str(r.status_code))
+r = anon2.get("/api/files/raw", params={"path": up2["path"], "share": "s_bad"})
+check("bad share id rejected on file", r.status_code == 404, str(r.status_code))
+r = c_cust.post(f"/api/shares/{sh2['id']}/fork", json={})
+chat3 = r.json().get("chatId")
+r = c_cust.get("/api/files/raw", params={"path": up2["path"]})
+check("fork copies referenced files into forkee workspace", bool(chat3) and r.status_code == 200 and r.content[:4] == b"\x89PNG", str(r.status_code))
+
 # --- site & manual ---
 anon = client()
 r = anon.get("/api/site")

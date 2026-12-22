@@ -7,6 +7,7 @@ export type Route =
   | { name: "memory"; deck?: string }
   | { name: "cards"; deck?: string }
   | { name: "admin" }
+  | { name: "share"; shareId: string }
   | { name: "notfound" };
 
 export function parseRoute(full: string): Route {
@@ -20,6 +21,8 @@ export function parseRoute(full: string): Route {
   if (path === "/") return { name: "home" };
   let m = path.match(/^\/c\/([^/]+)$/);
   if (m) return { name: "chat", chatId: decodeURIComponent(m[1]) };
+  m = path.match(/^\/s\/([^/]+)$/);
+  if (m) return { name: "share", shareId: decodeURIComponent(m[1]) };
   if (path === "/notebook" || path === "/marks") {
     return { name: "notebook", noteId: url.searchParams.get("note") || undefined };
   }
@@ -51,4 +54,8 @@ export function useRoute(): Route {
 
 export function chatPath(id: string): string {
   return `/c/${encodeURIComponent(id)}`;
+}
+
+export function sharePath(id: string): string {
+  return `/s/${encodeURIComponent(id)}`;
 }

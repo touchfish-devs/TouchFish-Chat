@@ -139,6 +139,70 @@ await page.waitForTimeout(250);
 await page.locator('[role="menu"] button:has-text("推理低")').click();
 await page.waitForTimeout(300);
 
+// 2c. conversation search dialog + Ctrl+K
+await page.locator('button[aria-label="搜索对话"]').click();
+await page.waitForTimeout(400);
+let sDlg = page.locator('[role="dialog"][aria-label="搜索对话"]');
+check('search dialog opens from top bar', (await sDlg.count()) === 1);
+await sDlg.locator('input[aria-label="搜索关键词"]').fill('裂项');
+await page.waitForTimeout(900);
+const sText = await sDlg.innerText();
+check('search dialog finds matching chat', sText.includes('帮我验证一下裂项求和公式'), sText.slice(0, 160));
+await sDlg.locator('button:has-text("帮我验证一下裂项求和公式")').first().click();
+await page.waitForTimeout(600);
+check('search result click closes dialog', (await page.locator('[role="dialog"][aria-label="搜索对话"]').count()) === 0);
+await page.keyboard.press('Control+k');
+await page.waitForTimeout(400);
+check('ctrl+k opens search dialog', (await page.locator('[role="dialog"][aria-label="搜索对话"]').count()) === 1);
+await page.keyboard.press('Escape');
+await page.waitForTimeout(300);
+
+// 2d. share link: generate, anonymous view, logged-in fork and continue
+await page.locator('button[aria-label="「帮我验证一下裂项求和公式」的操作"]').click();
+await page.waitForTimeout(350);
+await page.locator('[role="menu"] button:has-text("分享")').click();
+await page.waitForTimeout(600);
+const shareDlg = page.locator('[role="dialog"][aria-label="分享对话"]');
+check('share dialog opens', (await shareDlg.count()) === 1);
+await shareDlg.locator('button:has-text("生成分享链接")').click();
+await page.waitForTimeout(900);
+const shareLink = await shareDlg.locator('input[aria-label="分享链接"]').inputValue();
+check('share link generated', /\/s\/s_/.test(shareLink), shareLink);
+await shareDlg.locator('button[aria-label="关闭"]').click();
+await page.waitForTimeout(300);
+
+const anonCtx = await browser.newContext({ viewport: { width: 1200, height: 800 } });
+const anonPage = await anonCtx.newPage();
+await anonPage.goto(shareLink, { waitUntil: 'networkidle' });
+await anonPage.waitForTimeout(800);
+const anonText = await anonPage.locator('body').innerText();
+check('anonymous can view shared chat', anonText.includes('只读分享') && anonText.includes('精确计算验证') && anonText.includes('登录后导入并继续'), anonText.slice(0, 140));
+await anonPage.waitForFunction(() => { const im = document.querySelector('img[src*="figure.svg"]'); return im && im.complete && im.naturalWidth > 0; }, null, { timeout: 8000 }).catch(() => {});
+const shareImg = await anonPage.evaluate(() => { const im = document.querySelector('img[src*="figure.svg"]'); return im ? { ok: im.complete && im.naturalWidth > 0, src: im.getAttribute('src') || '' } : null; });
+check('shared image loads anonymously via share url', !!shareImg && shareImg.ok && shareImg.src.includes('share='), JSON.stringify(shareImg));
+await anonPage.locator('button:has-text("登录后导入并继续")').click();
+await anonPage.waitForTimeout(1000);
+check('anonymous fork leads to login keeping next', anonPage.url().includes('next=') && (await anonPage.locator('#login-username').count()) === 1, anonPage.url());
+await anonCtx.close();
+
+const sharePage = await ctx.newPage();
+await sharePage.goto(shareLink, { waitUntil: 'networkidle' });
+await sharePage.waitForTimeout(800);
+check('logged-in share page shows fork button', (await sharePage.locator('button:has-text("导入到我的对话并继续")').count()) === 1);
+await sharePage.locator('button:has-text("导入到我的对话并继续")').click();
+await sharePage.waitForFunction(() => location.pathname.startsWith('/c/'), null, { timeout: 15000 });
+await sharePage.waitForTimeout(900);
+check('fork navigates to new chat', /\/c\/c_/.test(sharePage.url()), sharePage.url());
+const forkedBody = await sharePage.locator('body').innerText();
+check('forked chat has shared content', forkedBody.includes('精确计算验证'), forkedBody.slice(0, 120));
+const ta2 = sharePage.locator('textarea[aria-label="输入消息"]');
+await ta2.fill('继续追问一下');
+await ta2.press('Enter');
+await sharePage.waitForFunction(() => document.body.innerText.includes('关于「继续追问一下」'), null, { timeout: 60000 });
+await sharePage.waitForFunction(() => !document.querySelector('button[aria-label="停止生成"]'), null, { timeout: 60000 });
+check('forked chat can continue conversation', true);
+await sharePage.close();
+
 // 3. manual button opens dynamic manual
 await page.locator('button[aria-label="使用手册"]').first().click();
 await page.waitForTimeout(500);

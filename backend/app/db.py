@@ -55,6 +55,18 @@ CREATE TABLE IF NOT EXISTS redeem_codes(
   created_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS chat_shares(
+  id TEXT PRIMARY KEY,
+  chat_id TEXT NOT NULL,
+  username TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  messages TEXT NOT NULL DEFAULT '[]',
+  files TEXT NOT NULL DEFAULT '[]',
+  allow_fork INTEGER NOT NULL DEFAULT 1,
+  revoked INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS providers(
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,

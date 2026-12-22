@@ -16,6 +16,7 @@ import { AdminPage } from "./pages/AdminPage";
 import { LoginPage } from "./pages/LoginPage";
 import { AllCardsPage, MemoryReviewPage } from "./pages/MemoryPage";
 import { NotebookPage } from "./pages/NotebookPage";
+import { SharedPage } from "./pages/SharedPage";
 import { useApp } from "./store";
 
 function NoticeBanner() {
@@ -103,6 +104,11 @@ export function App() {
         </div>
       </div>
     );
+  }
+
+  // shared conversation page is public (read-only); logged-in users can fork it from there
+  if (route.name === "share") {
+    return <SharedPage shareId={route.shareId} />;
   }
 
   if (!user) {

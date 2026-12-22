@@ -6,11 +6,12 @@ import { toggleTheme, currentTheme } from "../lib/theme";
 import { toast, useApp } from "../store";
 import type { Chat, Group } from "../types";
 import { Logo } from "./Logo";
+import { ShareDialog } from "./ShareDialog";
 import { ConfirmDialog, Dialog, MenuItem, PopMenu, Spinner } from "./ui";
 import {
   IconBell, IconBook, IconCards, IconChevronDown, IconChevronRight, IconFolder, IconFolderPlus,
   IconLogout, IconMoon, IconMore, IconPanelLeft, IconPencil, IconPlus, IconSearch, IconSettings,
-  IconSun, IconTrash, IconX,
+  IconShare, IconSun, IconTrash, IconX,
 } from "./icons";
 
 export function SidebarNav({ inDrawer, onCloseDrawer }: { inDrawer?: boolean; onCloseDrawer?: () => void }) {
@@ -33,6 +34,7 @@ export function SidebarNav({ inDrawer, onCloseDrawer }: { inDrawer?: boolean; on
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState("");
   const [deleting, setDeleting] = useState<Chat | null>(null);
+  const [sharing, setSharing] = useState<Chat | null>(null);
   const [moving, setMoving] = useState<Chat | null>(null);
   const [newGroupName, setNewGroupName] = useState("");
   const [doneOpen, setDoneOpen] = useState(() => {
@@ -233,6 +235,9 @@ export function SidebarNav({ inDrawer, onCloseDrawer }: { inDrawer?: boolean; on
                 <IconFolder size={16} /> 移出分组
               </MenuItem>
             )}
+            <MenuItem onClick={() => setSharing(chat)}>
+              <IconShare size={16} /> 分享…
+            </MenuItem>
             <MenuItem danger onClick={() => setDeleting(chat)}>
               <IconTrash size={16} /> 删除
             </MenuItem>
@@ -634,6 +639,8 @@ export function SidebarNav({ inDrawer, onCloseDrawer }: { inDrawer?: boolean; on
         onCancel={() => setDeleting(null)}
         onConfirm={doDelete}
       />
+
+      {sharing && <ShareDialog chat={sharing} onClose={() => setSharing(null)} />}
     </nav>
   );
 }
