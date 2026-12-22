@@ -9,10 +9,11 @@ import type { Chat, ChatDetail, Message, ModelInfo, ModePolicy } from "../../typ
 import { AssistantMessage } from "./AssistantMessage";
 import { Composer, EFFORT_IDS, effortLabel, type PendingFile, type PendingQuote, type PendingSteer } from "../Composer";
 import { SearchDialog } from "../SearchDialog";
+import { ShareDialog } from "../ShareDialog";
 import { PageDialog, type PageNode, type PageStackEntry } from "./PageDialog";
 import { SelectionToolbar, applyHighlightsToDom } from "./SelectionToolbar";
 import { UserMessage } from "./UserMessage";
-import { IconArrowDown, IconArrowUp, IconBook, IconCheckCircle, IconChevronRight, IconCircle, IconFolder, IconFullscreen, IconMinimize, IconPanelLeftOpen, IconSearch, IconShot, IconX } from "../icons";
+import { IconArrowDown, IconArrowUp, IconBook, IconCheckCircle, IconChevronRight, IconCircle, IconFolder, IconFullscreen, IconMinimize, IconPanelLeftOpen, IconSearch, IconShare, IconShot, IconX } from "../icons";
 import { CheckCircle, Spinner } from "../ui";
 import { ToastHost } from "../ui";
 
@@ -146,6 +147,7 @@ export function ChatPane({ routeChatId }: { routeChatId: string | null }) {
   };
   const [pageStack, setPageStack] = useState<PageStackEntry[]>([]);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
   const [longShot, setLongShot] = useState(false);
   const [atBottom, setAtBottom] = useState(true);
   const [dragOver, setDragOver] = useState(false);
@@ -850,6 +852,18 @@ export function ChatPane({ routeChatId }: { routeChatId: string | null }) {
             <IconSearch size={18} />
             <span className="hidden sm:inline">搜索</span>
           </button>
+          {loadedChatId && (
+            <button
+              type="button"
+              aria-label="分享对话"
+              title="分享对话"
+              onClick={() => setShareOpen(true)}
+              className="flex min-h-10 items-center gap-1 rounded-lg px-2.5 text-[14px] text-ink-2 hover:bg-sunken hover:text-ink"
+            >
+              <IconShare size={18} />
+              <span className="hidden sm:inline">分享</span>
+            </button>
+          )}
           <button
             type="button"
             aria-label="使用手册"
@@ -1107,6 +1121,9 @@ export function ChatPane({ routeChatId }: { routeChatId: string | null }) {
         }}
       />
 
+      {shareOpen && loadedChatId && (
+        <ShareDialog chat={{ id: loadedChatId, title: chatTitle || "新对话" }} onClose={() => setShareOpen(false)} />
+      )}
       <SearchDialog open={searchOpen} onClose={() => setSearchOpen(false)} />
       <ToastHost />
     </div>

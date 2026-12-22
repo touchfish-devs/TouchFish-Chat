@@ -188,6 +188,12 @@ await page.keyboard.press('Escape');
 await page.waitForTimeout(300);
 
 // 2d. share link: generate, anonymous view, logged-in fork and continue
+check('chat header has share button', (await page.locator('button[aria-label="分享对话"]').count()) === 1 && (await page.locator('button[aria-label="分享对话"]').isVisible()));
+await page.locator('button[aria-label="分享对话"]').click();
+await page.waitForTimeout(500);
+check('share dialog opens from chat header', (await page.locator('[role="dialog"][aria-label="分享对话"]').count()) === 1);
+await page.keyboard.press('Escape');
+await page.waitForTimeout(300);
 await page.locator('button[aria-label="「帮我验证一下裂项求和公式」的操作"]').click();
 await page.waitForTimeout(350);
 await page.locator('[role="menu"] button:has-text("分享")').click();
