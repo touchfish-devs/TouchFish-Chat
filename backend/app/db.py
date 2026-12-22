@@ -67,6 +67,21 @@ CREATE TABLE IF NOT EXISTS chat_shares(
   created_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS tf_auth_links(
+  sub TEXT PRIMARY KEY,
+  username TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS tf_auth_states(
+  state TEXT PRIMARY KEY,
+  verifier TEXT NOT NULL,
+  next_path TEXT NOT NULL DEFAULT '/',
+  redirect_uri TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS providers(
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
@@ -370,6 +385,13 @@ def init_db() -> None:
             "deepseek_search_api_key": "",
             "deepseek_search_base_url": "https://api.deepseek.com",
             "deepseek_native_tools": "1",
+            "tf_auth_enabled": "0",
+            "tf_auth_base_url": "",
+            "tf_auth_client_id": "",
+            "tf_auth_client_secret": "",
+            "tf_auth_scopes": "openid profile email",
+            "tf_auth_allow_register": "1",
+            "tf_auth_redirect_uri": "",
         }
         for k, v in defaults.items():
             if conn.execute("SELECT 1 FROM settings WHERE key=?", (k,)).fetchone() is None:

@@ -463,6 +463,135 @@ check("cli revoke_admin", "已取消 free1 的管理员身份" in r.stdout and f
 r = subprocess.run([sys.executable, "promote_admin.py", "nobody"], cwd="D:/TFAI/backend", capture_output=True, text=True, encoding="utf-8", env=_env)
 check("cli missing user", "找不到账号" in r.stdout and r.returncode == 1, r.stdout)
 
+# --- TouchFish Auth (OIDC) integration with a local mock provider ---
+import base64 as _b64
+import hashlib as _hashlib
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from urllib.parse import parse_qs, urlparse
+
+_tf_state = {
+    "forms": [],
+    "users": {
+        "code-alice": {"sub": "sub_alice_1", "preferred_username": "tf_alice", "name": "Alice TF"},
+        "code-bob": {"sub": "sub_bob_2", "preferred_username": "tf_bob", "name": "Bob TF"},
+    },
+}
+
+
+class _TFHandler(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def _json(self, obj, status=200):
+        data = json.dumps(obj).encode()
+        self.send_response(status)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if self.path.startswith("/.well-known/openid-configuration"):
+            base = f"http://127.0.0.1:{self.server.server_port}"
+            return self._json({
+                "issuer": base,
+                "authorization_endpoint": base + "/authorize",
+                "token_endpoint": base + "/token",
+                "userinfo_endpoint": base + "/api/userinfo",
+                "scopes_supported": ["openid", "profile", "email", "touchfish:bind"],
+            })
+        if self.path == "/api/userinfo":
+            auth = self.headers.get("authorization", "")
+            tok = auth[7:] if auth.lower().startswith("bearer ") else ""
+            code = tok[len("access-"):] if tok.startswith("access-") else ""
+            u = _tf_state["users"].get(code)
+            if not u:
+                return self._json({"error": "invalid_token"}, 401)
+            return self._json(u)
+        self._json({"error": "not_found"}, 404)
+
+    def do_POST(self):
+        ln = int(self.headers.get("content-length") or 0)
+        raw = self.rfile.read(ln).decode()
+        form = {k: v[0] for k, v in parse_qs(raw, keep_blank_values=True).items()}
+        if self.path == "/token":
+            _tf_state["forms"].append(form)
+            code = form.get("code", "")
+            if form.get("grant_type") != "authorization_code" or code not in _tf_state["users"] or form.get("client_id") != "tf_test_client":
+                return self._json({"error": "invalid_grant"}, 400)
+            return self._json({"access_token": "access-" + code, "token_type": "Bearer", "expires_in": 3600, "scope": form.get("scope", "openid profile email")})
+        self._json({"error": "not_found"}, 404)
+
+
+_tf_srv = HTTPServer(("127.0.0.1", 0), _TFHandler)
+threading.Thread(target=_tf_srv.serve_forever, daemon=True).start()
+_tf_base = f"http://127.0.0.1:{_tf_srv.server_port}"
+
+r = admin.put("/api/admin/auth", json={"enabled": True, "baseUrl": _tf_base, "clientId": "tf_test_client", "scopes": "openid profile email", "allowRegister": True})
+check("save touchfish auth config", r.status_code == 200 and r.json()["enabled"] is True and r.json()["effectiveRedirectUri"].endswith("/auth/touchfish/callback"), r.text[:200])
+r = admin.post("/api/admin/auth/test", json={"baseUrl": _tf_base})
+check("test touchfish discovery", r.status_code == 200 and r.json().get("ok") is True and r.json().get("issuer") == _tf_base, r.text[:200])
+r = admin.put("/api/admin/auth", json={"baseUrl": "ftp://bad"})
+check("touchfish base validated", r.status_code == 400, r.text[:120])
+admin.put("/api/admin/auth", json={"baseUrl": _tf_base})
+tf_anon = client()
+check("auth options exposes touchfish", tf_anon.get("/auth/options").json().get("touchfish") is True, tf_anon.get("/auth/options").text[:120])
+check("anonymous cannot read auth settings", tf_anon.get("/api/admin/auth").status_code == 401)
+
+admin.put("/api/admin/config", json={"registerGift": 1_500_000})
+tf_client = client()
+r = tf_client.get("/auth/touchfish/start", params={"next": "/c/abc"}, follow_redirects=False)
+loc = r.headers.get("location", "")
+q = parse_qs(urlparse(loc).query)
+check(
+    "touchfish start redirects to authorize",
+    r.status_code == 302 and loc.startswith(_tf_base + "/authorize?") and q.get("client_id") == ["tf_test_client"]
+    and q.get("response_type") == ["code"] and q.get("code_challenge_method") == ["S256"]
+    and q.get("redirect_uri", [""])[0].endswith("/auth/touchfish/callback") and q.get("state"),
+    loc[:200],
+)
+tf_state1 = q.get("state", [""])[0]
+r = tf_client.get("/auth/touchfish/callback", params={"code": "code-alice", "state": tf_state1}, follow_redirects=False)
+check("touchfish callback logs in and redirects back", r.status_code == 302 and r.headers.get("location") == "/c/abc", f"{r.status_code} {r.headers.get('location')}")
+me_tf = tf_client.get("/auth/me")
+check(
+    "touchfish login creates local user with initial balance",
+    me_tf.status_code == 200 and me_tf.json()["username"] == "tf_alice" and me_tf.json()["displayName"] == "Alice TF" and me_tf.json()["balance"] == 1_500_000,
+    me_tf.text[:200],
+)
+led_tf = tf_client.get("/api/billing").json()["credits"]
+check("touchfish created ledger entry", any(c["kind"] == "gift" and c["amount"] == 1_500_000 and "TouchFish" in c["note"] for c in led_tf), led_tf[:3])
+form = _tf_state["forms"][-1]
+ver = form.get("code_verifier", "")
+chal = _b64.urlsafe_b64encode(_hashlib.sha256(ver.encode("ascii")).digest()).rstrip(b"=").decode()
+check("touchfish PKCE S256 verifier matches challenge", bool(ver) and 43 <= len(ver) <= 128 and chal == q.get("code_challenge", [""])[0], (ver, chal))
+admin.put("/api/admin/config", json={"registerGift": 0})
+
+tf_client2 = client()
+r = tf_client2.get("/auth/touchfish/start", follow_redirects=False)
+st2 = parse_qs(urlparse(r.headers["location"]).query)["state"][0]
+r = tf_client2.get("/auth/touchfish/callback", params={"code": "code-alice", "state": st2}, follow_redirects=False)
+check("touchfish relogin reuses account", tf_client2.get("/auth/me").json().get("username") == "tf_alice")
+r = tf_client2.get("/auth/touchfish/callback", params={"code": "code-alice", "state": st2}, follow_redirects=False)
+check("touchfish state single-use", r.status_code == 302 and "auth_error=" in r.headers.get("location", ""), r.headers.get("location"))
+r = tf_client.get("/auth/touchfish/start", follow_redirects=False)
+st3 = parse_qs(urlparse(r.headers["location"]).query)["state"][0]
+r = tf_client.get("/auth/touchfish/callback", params={"state": st3, "error": "access_denied"}, follow_redirects=False)
+check("touchfish denied redirects with error", r.status_code == 302 and "auth_error=denied" in r.headers.get("location", ""), r.headers.get("location"))
+
+admin.put("/api/admin/auth", json={"allowRegister": False})
+tf_client3 = client()
+r = tf_client3.get("/auth/touchfish/start", follow_redirects=False)
+st4 = parse_qs(urlparse(r.headers["location"]).query)["state"][0]
+r = tf_client3.get("/auth/touchfish/callback", params={"code": "code-bob", "state": st4}, follow_redirects=False)
+check("touchfish auto-register can be disabled", r.status_code == 302 and "auth_error=not_registered" in r.headers.get("location", ""), r.headers.get("location"))
+admin.put("/api/admin/auth", json={"allowRegister": True, "enabled": False})
+check("touchfish disabled hides login option", client().get("/auth/options").json().get("touchfish") is False)
+r = client().get("/auth/touchfish/start", follow_redirects=False)
+check("touchfish start disabled when off", r.status_code == 400, str(r.status_code))
+_tf_srv.shutdown()
+
 print()
 print("TOTAL FAILURES:", len(FAIL), FAIL)
 sys.exit(1 if FAIL else 0)

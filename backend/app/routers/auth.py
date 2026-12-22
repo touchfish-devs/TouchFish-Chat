@@ -135,12 +135,15 @@ async def me(request: Request):
 
 @router.get("/auth/options")
 async def options():
+    from .tf_auth import tf_auth_public_enabled
+
     with get_db() as conn:
         return {
             "sms": False,
             "open": get_setting(conn, "registration_open", "1") == "1",
             "needInvite": get_setting(conn, "require_invite", "0") == "1",
             "registerGift": int(get_setting(conn, "register_gift", "0") or 0),
+            "touchfish": tf_auth_public_enabled(conn),
         }
 
 

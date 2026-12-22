@@ -1,17 +1,38 @@
 import { useEffect, useState } from "react";
 import { api, ApiError } from "../api/client";
 import { Logo } from "../components/Logo";
-import { IconBook, IconCards, IconCode, IconGlobe, IconSpark } from "../components/icons";
+import { IconBook, IconCards, IconCode, IconGlobe, IconShield, IconSpark } from "../components/icons";
 import { Spinner } from "../components/ui";
 import { cls } from "../lib/format";
 import { navigate } from "../lib/router";
 import { toast, useApp } from "../store";
 import type { User } from "../types";
 
+const AUTH_ERROR_MESSAGES: Record<string, string> = {
+  denied: "已取消 TouchFish Auth 授权",
+  state_expired: "登录请求已过期，请重新点击登录",
+  token_failed: "TouchFish Auth 登录失败（换取令牌失败），请稍后重试",
+  userinfo_failed: "TouchFish Auth 登录失败（读取用户信息失败），请稍后重试",
+  provider_error: "TouchFish Auth 返回错误，请稍后重试",
+  network_error: "无法连接 TouchFish Auth，请稍后重试",
+  invalid_request: "TouchFish Auth 登录请求不完整，请重新尝试",
+  not_registered: "该 TouchFish 账号尚未在本站开通（管理员关闭了自动创建账号），请先注册或联系管理员",
+  disabled: "账号已停用，请联系管理员",
+  not_configured: "TouchFish Auth 登录尚未配置，请联系管理员",
+};
+
+function safeNextParam(): string {
+  try {
+    const n = new URLSearchParams(window.location.search).get("next") || "";
+    if (n.startsWith("/") && !n.startsWith("//")) return n;
+  } catch {}
+  return "";
+}
+
 export function LoginPage() {
   const brandName = useApp((s) => s.site?.brandName || "TF AI");
   const [mode, setMode] = useState<"login" | "register">("login");
-  const [options, setOptions] = useState<{ open: boolean; needInvite: boolean; registerGift: number } | null>(null);
+  const [options, setOptions] = useState<{ open: boolean; needInvite: boolean; registerGift: number; touchfish?: boolean } | null>(null);
   const [invite, setInvite] = useState("");
   const [username, setUsername] = useState("");
   const [displayName, setDisplayName] = useState("");
@@ -30,17 +51,26 @@ export function LoginPage() {
   }, []);
 
   useEffect(() => {
-    api<{ open: boolean; needInvite: boolean; registerGift: number }>("/auth/options")
+    api<{ open: boolean; needInvite: boolean; registerGift: number; touchfish?: boolean }>("/auth/options")
       .then((o) => {
         setOptions(o);
         if (o.needInvite) setMode("register");
       })
-      .catch(() => setOptions({ open: true, needInvite: false, registerGift: 0 }));
+      .catch(() => setOptions({ open: true, needInvite: false, registerGift: 0, touchfish: false }));
     const p = new URLSearchParams(window.location.search);
     const inv = p.get("invite");
     if (inv) {
       setInvite(inv.toUpperCase());
       setMode("register");
+    }
+    const authErr = p.get("auth_error");
+    if (authErr) {
+      setError(AUTH_ERROR_MESSAGES[authErr] || `TouchFish Auth 登录失败（${authErr}）`);
+      try {
+        p.delete("auth_error");
+        const qs = p.toString();
+        window.history.replaceState(null, "", window.location.pathname + (qs ? "?" + qs : "") + window.location.hash);
+      } catch {}
     }
   }, []);
 
@@ -232,6 +262,22 @@ export function LoginPage() {
                 {busy && <Spinner size={16} />}
                 {mode === "login" ? "登录" : "注册并登录"}
               </button>
+              {options?.touchfish && (
+                <>
+                  <div className="flex items-center gap-2 py-0.5 text-[12.5px] text-ink-3">
+                    <span className="h-px flex-1" style={{ background: "var(--line)" }} />
+                    或
+                    <span className="h-px flex-1" style={{ background: "var(--line)" }} />
+                  </div>
+                  <a
+                    href={`/auth/touchfish/start?next=${encodeURIComponent(safeNextParam() || "/")}`}
+                    className="inline-flex min-h-12 items-center justify-center gap-2 rounded-[12px] border px-4 text-[15px] font-medium text-ink transition-colors hover:bg-wash"
+                    style={{ borderColor: "var(--line-strong)" }}
+                  >
+                    <IconShield size={18} /> 使用 TouchFish Auth 登录
+                  </a>
+                </>
+              )}
               <p className="text-center text-[12.5px] leading-relaxed text-ink-3">
                 Powered by TouchFish-Web-Chat(TouchFish-Chat)
               </p>

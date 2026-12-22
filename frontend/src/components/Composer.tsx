@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { fileUrl } from "../api/client";
 import { cls, fmtRelative } from "../lib/format";
 import { INTENT_LABELS, INTENT_PLACEHOLDERS, type QuoteItem } from "../lib/msg";
@@ -36,6 +36,23 @@ export interface PendingSteer {
 export const EFFORT_IDS = ["off", "low", "medium", "high", "xhigh", "max"] as const;
 export const EFFORT_LABELS: Record<string, string> = { off: "关闭", low: "低", medium: "中", high: "高", xhigh: "很高", max: "最高" };
 export const effortLabel = (id: string): string => (id === "off" ? "不思考" : `推理${EFFORT_LABELS[id] || id}`);
+
+const ATTACH_ICON_CLS =
+  "inline-flex size-10 shrink-0 items-center justify-center rounded-full text-ink-2 transition-colors hover:bg-wash hover:text-ink";
+const ATTACH_PILL_CLS =
+  "pop-in inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-full bg-accent px-3.5 text-[14.5px] font-medium whitespace-nowrap text-on-accent shadow-sm transition-[background-color,transform] duration-150 hover:bg-accent-hover active:scale-[0.97]";
+
+function useCoarsePointer(): boolean {
+  return useSyncExternalStore(
+    (cb) => {
+      const mq = window.matchMedia("(pointer: coarse)");
+      mq.addEventListener("change", cb);
+      return () => mq.removeEventListener("change", cb);
+    },
+    () => (typeof window !== "undefined" && window.matchMedia ? window.matchMedia("(pointer: coarse)").matches : false),
+    () => false
+  );
+}
 
 export function Composer({
   text,
@@ -117,6 +134,7 @@ export function Composer({
   chatCandidates: Chat[];
 }) {
   const brandName = useApp((s) => s.site?.brandName || "TF AI");
+  const coarse = useCoarsePointer();
   const galleryRef = useRef<HTMLInputElement>(null);
   const cameraRef = useRef<HTMLInputElement>(null);
   const [commentKey, setCommentKey] = useState<string | null>(null);
@@ -438,35 +456,54 @@ export function Composer({
           {/* toolbar */}
           <div className="flex items-center justify-between gap-2 px-2 pb-2">
             <div className="flex min-w-0 items-center gap-1">
-              {/* mobile camera / gallery */}
-              <button
-                type="button"
-                aria-label="拍照"
-                title="拍照"
-                className="flex size-10 items-center justify-center rounded-lg text-ink-2 hover:bg-sunken md:hidden"
-                onClick={() => cameraRef.current?.click()}
-              >
-                <IconCamera size={19} />
-              </button>
-              <button
-                type="button"
-                aria-label="选择附件"
-                title="图片、PDF、TXT、MD"
-                className="flex size-10 items-center justify-center rounded-lg text-ink-2 hover:bg-sunken md:hidden"
-                onClick={() => galleryRef.current?.click()}
-              >
-                <IconImage size={19} />
-              </button>
-              {/* desktop attach */}
-              <button
-                type="button"
-                aria-label="添加附件"
-                title="图片、PDF、TXT、MD（也可粘贴或拖入）"
-                className="hidden size-10 items-center justify-center rounded-lg text-ink-2 hover:bg-sunken md:flex"
-                onClick={() => galleryRef.current?.click()}
-              >
-                <IconPaperclip size={19} />
-              </button>
+              {/* attachment entry (mirrors the reference site: touch devices get camera + gallery
+                  buttons; on desktop a selected task/intent turns the attach button into a
+                  labelled 「拍照 / 选图」 pill) */}
+              {coarse ? (
+                <>
+                  <button
+                    type="button"
+                    aria-label="拍照"
+                    title="拍照"
+                    className={intent ? ATTACH_PILL_CLS : ATTACH_ICON_CLS}
+                    onClick={() => cameraRef.current?.click()}
+                  >
+                    <IconCamera size={20} />
+                    {intent ? "拍照" : null}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="选择附件"
+                    title="图片、PDF、TXT、MD"
+                    className={ATTACH_ICON_CLS}
+                    onClick={() => galleryRef.current?.click()}
+                  >
+                    <IconImage size={20} />
+                  </button>
+                </>
+              ) : intent ? (
+                <button
+                  type="button"
+                  aria-label="拍照或选择附件"
+                  title="图片、PDF、TXT、MD（也可粘贴或拖入）"
+                  className={ATTACH_PILL_CLS}
+                  onClick={() => galleryRef.current?.click()}
+                >
+                  <IconCamera size={20} />
+                  拍照
+                  <span className="hidden sm:inline"> / 选图</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  aria-label="添加附件"
+                  title="图片、PDF、TXT、MD（也可粘贴或拖入）"
+                  className={ATTACH_ICON_CLS}
+                  onClick={() => galleryRef.current?.click()}
+                >
+                  <IconPaperclip size={20} />
+                </button>
+              )}
               <input
                 ref={galleryRef}
                 type="file"

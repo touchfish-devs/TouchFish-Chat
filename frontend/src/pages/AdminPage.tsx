@@ -13,7 +13,7 @@ import { ManualBlocks } from "../components/ManualDialog";
 import { Logo } from "../components/Logo";
 import type { ManualBlock, ManualTab } from "../types";
 
-type AdminTab = "users" | "models" | "site" | "audit" | "notices" | "invites" | "redeem";
+type AdminTab = "users" | "models" | "site" | "audit" | "notices" | "invites" | "redeem" | "auth";
 
 const TABS: { id: AdminTab; label: string }[] = [
   { id: "users", label: "用户与余额" },
@@ -23,6 +23,7 @@ const TABS: { id: AdminTab; label: string }[] = [
   { id: "notices", label: "公告" },
   { id: "invites", label: "邀请码" },
   { id: "redeem", label: "兑换码" },
+  { id: "auth", label: "登录认证" },
 ];
 
 interface AdminUser {
@@ -91,6 +92,7 @@ export function AdminPage() {
           {tab === "notices" && <NoticesTab tick={tick} />}
           {tab === "invites" && <InvitesTab tick={tick} />}
           {tab === "redeem" && <RedeemTab tick={tick} />}
+          {tab === "auth" && <AuthTab />}
         </div>
       </div>
     </div>
@@ -2299,6 +2301,157 @@ function RedeemTab({ tick }: { tick: number }) {
           setLocalTick((t) => t + 1);
         }}
       />
+    </div>
+  );
+}
+
+// ===========================================================================
+// Third-party login: TouchFish Auth (OIDC)
+// ===========================================================================
+
+function AuthTab() {
+  const [cfg, setCfg] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [secret, setSecret] = useState("");
+  const [error, setError] = useState<string | null>(null);
+
+  const load = () => {
+    setLoading(true);
+    api<any>("/api/admin/auth")
+      .then((d) => setCfg(d))
+      .catch((e: any) => toast(e?.message || "加载失败", { danger: true }))
+      .finally(() => setLoading(false));
+  };
+  useEffect(() => {
+    load();
+  }, []);
+
+  const patch = (p: any) => setCfg((c: any) => ({ ...c, ...p }));
+
+  const save = async () => {
+    setError(null);
+    setSaving(true);
+    try {
+      const body: any = {
+        enabled: !!cfg.enabled,
+        baseUrl: cfg.baseUrl,
+        clientId: cfg.clientId,
+        scopes: cfg.scopes,
+        allowRegister: !!cfg.allowRegister,
+        redirectUri: cfg.redirectUri,
+      };
+      if (secret.trim()) body.clientSecret = secret.trim();
+      const d = await api<any>("/api/admin/auth", { method: "PUT", body });
+      setCfg(d);
+      setSecret("");
+      toast("登录认证设置已保存");
+    } catch (e: any) {
+      setError(e?.message || "保存失败");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const clearSecret = async () => {
+    setSaving(true);
+    try {
+      const d = await api<any>("/api/admin/auth", { method: "PUT", body: { clearSecret: true } });
+      setCfg(d);
+      toast("已清除 Client Secret（改为公开客户端 + PKCE）");
+    } catch (e: any) {
+      toast(e?.message || "操作失败", { danger: true });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const test = async () => {
+    setTesting(true);
+    try {
+      const res = await api<any>("/api/admin/auth/test", { body: { baseUrl: cfg.baseUrl } });
+      toast(res.ok ? `${res.message}${res.issuer ? `：${res.issuer}` : ""}` : res.message, { danger: !res.ok, ms: 5000 });
+    } catch (e: any) {
+      toast(e?.message || "测试失败", { danger: true });
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  if (loading && !cfg) {
+    return <div className="flex justify-center py-12 text-ink-3"><Spinner size={22} /></div>;
+  }
+  if (!cfg) return null;
+
+  return (
+    <div className="flex flex-col gap-5">
+      <section className="rounded-2xl bg-panel px-4 py-4">
+        <h2 className="text-[16px] font-semibold text-ink">TouchFish Auth 登录（OIDC）</h2>
+        <p className="mt-1 text-[13px] leading-relaxed text-ink-3">
+          接入 TouchFish Auth 后，登录页会多出「使用 TouchFish Auth 登录」按钮：同学在 TouchFish Auth 完成授权后回到本站，首次登录自动创建本站账号（也可关闭自动创建，只允许已绑定的账号登录）。使用 OAuth 2.0 授权码 + PKCE（S256）；机密客户端可再填 Client Secret。
+        </p>
+        <div className="mt-3 flex items-center gap-3">
+          <Switch checked={!!cfg.enabled} onChange={(v) => patch({ enabled: v })} label="启用 TouchFish Auth 登录" />
+          <span className="text-[14.5px] text-ink">启用 TouchFish Auth 登录</span>
+        </div>
+        <div className="mt-3 grid gap-3 sm:grid-cols-2">
+          <div>
+            <label className="xz-label" htmlFor="tf-base">TouchFish Auth 地址</label>
+            <input id="tf-base" className="xz-input font-mono text-[13.5px]" value={cfg.baseUrl || ""} onChange={(e) => patch({ baseUrl: e.target.value })} placeholder="例如 http://127.0.0.1:8010" />
+            <div className="xz-hint">TouchFish Auth 的对外地址（与它的 AUTH_BASE_URL / issuer 一致）。</div>
+          </div>
+          <div>
+            <label className="xz-label" htmlFor="tf-client">Client ID</label>
+            <input id="tf-client" className="xz-input font-mono text-[13.5px]" value={cfg.clientId || ""} onChange={(e) => patch({ clientId: e.target.value })} placeholder="在 TouchFish Auth 创建 OAuth 应用后得到的 client_id" />
+          </div>
+          <div>
+            <label className="xz-label" htmlFor="tf-secret">Client Secret{cfg.hasSecret ? `（已设置 ${cfg.secretHint}）` : "（选填）"}</label>
+            <input id="tf-secret" className="xz-input font-mono text-[13.5px]" type="password" autoComplete="off" value={secret} onChange={(e) => setSecret(e.target.value)} placeholder={cfg.hasSecret ? "留空保持不变" : "公开客户端（PKCE）可留空"} />
+            <div className="xz-hint">公开客户端走 PKCE（不需要 Secret）；机密客户端填创建应用时给出的 client_secret。</div>
+            {cfg.hasSecret && (
+              <button type="button" className="mt-1.5 min-h-8 rounded-lg px-2 text-[13px] text-danger hover:bg-selected" onClick={clearSecret}>清除已保存的 Secret</button>
+            )}
+          </div>
+          <div>
+            <label className="xz-label" htmlFor="tf-scopes">权限范围（scope）</label>
+            <input id="tf-scopes" className="xz-input font-mono text-[13.5px]" value={cfg.scopes || ""} onChange={(e) => patch({ scopes: e.target.value })} placeholder="openid profile email" />
+            <div className="xz-hint">只需要 openid profile email（用于读取用户名与昵称）。</div>
+          </div>
+          <div className="sm:col-span-2">
+            <label className="xz-label" htmlFor="tf-redir">回调地址（选填，留空用自动地址）</label>
+            <div className="flex gap-2">
+              <input id="tf-redir" className="xz-input min-w-0 flex-1 font-mono text-[13px]" value={cfg.redirectUri || ""} onChange={(e) => patch({ redirectUri: e.target.value })} placeholder={cfg.callbackUrl} />
+              <button
+                type="button"
+                className="min-h-11 shrink-0 rounded-[10px] bg-sunken px-3 text-[13.5px] text-ink hover:bg-selected"
+                onClick={() => {
+                  navigator.clipboard?.writeText(cfg.effectiveRedirectUri || "").catch(() => {});
+                  toast("回调地址已复制");
+                }}
+              >
+                复制回调地址
+              </button>
+            </div>
+            <div className="xz-hint">
+              在 TouchFish Auth 创建 OAuth 应用（管理后台或「开发者」）时，回调地址填为：<span className="font-mono text-ink-2">{cfg.effectiveRedirectUri}</span>（必须逐字符一致）。
+            </div>
+          </div>
+          <div className="flex items-center gap-3 sm:col-span-2">
+            <Switch checked={!!cfg.allowRegister} onChange={(v) => patch({ allowRegister: v })} label="首次登录自动创建账号" />
+            <span className="text-[14.5px] text-ink">TouchFish 账号首次登录时自动创建本站账号（初始余额按「初始余额」设置）</span>
+          </div>
+        </div>
+        {error && <div role="alert" className="mt-2 rounded-xl bg-danger-soft px-3.5 py-2.5 text-[14px] text-danger-text">{error}</div>}
+        <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
+          <button type="button" disabled={testing} onClick={test} className="min-h-11 rounded-[10px] bg-sunken px-4 text-[14.5px] text-ink hover:bg-selected disabled:opacity-60">
+            {testing ? "正在测试…" : "测试连接"}
+          </button>
+          <button type="button" disabled={saving} onClick={save} className="min-h-11 rounded-[10px] bg-accent px-5 text-[15px] font-medium text-on-accent hover:bg-accent-hover disabled:opacity-60">
+            {saving ? "正在保存…" : "保存设置"}
+          </button>
+        </div>
+      </section>
     </div>
   );
 }

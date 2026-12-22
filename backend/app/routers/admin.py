@@ -982,3 +982,94 @@ async def admin_revoke_redeem_code(code: str, request: Request):
             raise ApiError(404, "兑换码不存在")
         conn.execute("UPDATE redeem_codes SET revoked=1 WHERE code=?", (code,))
     return {"ok": True}
+
+
+# ---- third-party login: TouchFish Auth (OIDC) ----
+
+def _tf_auth_out(conn, request: Request) -> dict:
+    secret = get_setting(conn, "tf_auth_client_secret", "") or ""
+    override = get_setting(conn, "tf_auth_redirect_uri", "") or ""
+    auto = str(request.base_url).rstrip("/") + "/auth/touchfish/callback"
+    return {
+        "enabled": get_setting(conn, "tf_auth_enabled", "0") == "1",
+        "baseUrl": get_setting(conn, "tf_auth_base_url", "") or "",
+        "clientId": get_setting(conn, "tf_auth_client_id", "") or "",
+        "hasSecret": bool(secret),
+        "secretHint": ("••••" + secret[-4:]) if len(secret) >= 8 else ("••••" if secret else ""),
+        "scopes": get_setting(conn, "tf_auth_scopes", "") or "openid profile email",
+        "allowRegister": get_setting(conn, "tf_auth_allow_register", "1") == "1",
+        "redirectUri": override,
+        "callbackUrl": auto,
+        "effectiveRedirectUri": override or auto,
+    }
+
+
+@router.get("/api/admin/auth")
+async def admin_auth_settings(request: Request):
+    require_admin(request)
+    with get_db() as conn:
+        return _tf_auth_out(conn, request)
+
+
+@router.put("/api/admin/auth")
+async def admin_save_auth_settings(request: Request):
+    require_admin(request)
+    body = await request.json()
+    with get_db() as conn:
+        if "enabled" in body:
+            set_setting(conn, "tf_auth_enabled", "1" if body["enabled"] else "0")
+        if "baseUrl" in body:
+            u = str(body.get("baseUrl") or "").strip().rstrip("/")[:300]
+            if u and not re.match(r"^https?://", u):
+                raise ApiError(400, "TouchFish Auth 地址需要以 http:// 或 https:// 开头")
+            set_setting(conn, "tf_auth_base_url", u)
+        if "clientId" in body:
+            set_setting(conn, "tf_auth_client_id", str(body.get("clientId") or "").strip()[:128])
+        if body.get("clearSecret"):
+            set_setting(conn, "tf_auth_client_secret", "")
+        if "clientSecret" in body:
+            s = str(body.get("clientSecret") or "").strip()
+            if s:
+                set_setting(conn, "tf_auth_client_secret", s[:300])
+        if "scopes" in body:
+            sc = str(body.get("scopes") or "").strip()[:200] or "openid profile email"
+            set_setting(conn, "tf_auth_scopes", sc)
+        if "allowRegister" in body:
+            set_setting(conn, "tf_auth_allow_register", "1" if body["allowRegister"] else "0")
+        if "redirectUri" in body:
+            r = str(body.get("redirectUri") or "").strip()[:500]
+            if r and not re.match(r"^https?://", r):
+                raise ApiError(400, "回调地址需要以 http:// 或 https:// 开头")
+            set_setting(conn, "tf_auth_redirect_uri", r)
+        return _tf_auth_out(conn, request)
+
+
+@router.post("/api/admin/auth/test")
+async def admin_test_auth(request: Request):
+    require_admin(request)
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    with get_db() as conn:
+        base = str(body.get("baseUrl") or get_setting(conn, "tf_auth_base_url", "") or "").strip().rstrip("/")
+    if not base:
+        return {"ok": False, "message": "未填写 TouchFish Auth 地址"}
+    try:
+        import httpx
+
+        r = httpx.get(base + "/.well-known/openid-configuration", timeout=8.0)
+        if r.status_code != 200:
+            return {"ok": False, "message": f"HTTP {r.status_code}"}
+        d = r.json()
+        return {
+            "ok": True,
+            "message": "连接成功",
+            "issuer": d.get("issuer"),
+            "authorizationEndpoint": d.get("authorization_endpoint"),
+            "tokenEndpoint": d.get("token_endpoint"),
+            "userinfoEndpoint": d.get("userinfo_endpoint"),
+            "scopes": d.get("scopes_supported"),
+        }
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "message": f"连接失败：{type(e).__name__}: {e}"}

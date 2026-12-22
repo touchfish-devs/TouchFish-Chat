@@ -68,6 +68,36 @@ check('no 读后续写 anywhere', !bodyText.includes('读后续写'));
 check('single new chat button', (await page.locator('button[aria-label="新建对话"]').count()) === 1 && (await page.locator('button[aria-label="新建读后续写对话"]').count()) === 0);
 await page.screenshot({ path: shots + '61-home.png' });
 
+// 1b. composer attachment entry + intent upload hint (mirrors the reference project)
+const attachBtn = page.locator('button[aria-label="添加附件"]');
+check('desktop attach button visible', (await attachBtn.count()) === 1 && (await attachBtn.isVisible()));
+await page.locator('[data-starter="check"]').click();
+await page.waitForTimeout(350);
+const hintPill = page.locator('button[aria-label="拍照或选择附件"]');
+check(
+  'intent switches attach button to 拍照/选图 hint',
+  (await hintPill.count()) === 1 && (await hintPill.isVisible()) && (await hintPill.innerText()).includes('拍照') && (await hintPill.innerText()).includes('选图'),
+  await hintPill.innerText().catch(() => '')
+);
+check(
+  'intent sets upload placeholder',
+  ((await page.locator('textarea[aria-label="输入消息"]').getAttribute('placeholder')) || '').includes('上传作业照片'),
+  await page.locator('textarea[aria-label="输入消息"]').getAttribute('placeholder')
+);
+const [fc] = await Promise.all([page.waitForEvent('filechooser', { timeout: 5000 }).catch(() => null), hintPill.click()]);
+check('attach button opens file chooser', !!fc);
+if (fc) {
+  await fc.setFiles('D:/TFAI/tests/test_upload.png');
+  await page.waitForTimeout(1100);
+  check('picked file appears in attachment tray', (await page.locator('ul[aria-label="待发送的附件"] li').count()) === 1);
+  const rmBtn = page.locator('ul[aria-label="待发送的附件"] li button[aria-label^="移除"]').first();
+  if (await rmBtn.count()) await rmBtn.click();
+  await page.waitForTimeout(200);
+}
+await page.locator('[data-starter="check"]').click();
+await page.waitForTimeout(350);
+check('clearing intent restores attach icon button', (await page.locator('button[aria-label="添加附件"]').isVisible().catch(() => false)) === true);
+
 // 2. chat flow: reply + viz
 const ta = page.locator('textarea[aria-label="输入消息"]');
 await ta.fill('帮我验证一下裂项求和公式');
@@ -215,6 +245,14 @@ await page.locator('button[aria-label="账号菜单"]').click();
 await page.waitForTimeout(300);
 await page.locator('[role="menu"] button:has-text("账号管理")').click();
 await page.waitForTimeout(900);
+await page.locator('button[role="tab"]:has-text("登录认证")').click();
+await page.waitForTimeout(700);
+const authTabText = await page.locator('main').innerText();
+check(
+  'admin auth tab shows TouchFish Auth settings',
+  authTabText.includes('TouchFish Auth') && (await page.locator('#tf-base').count()) === 1 && authTabText.includes('/auth/touchfish/callback'),
+  authTabText.slice(0, 160)
+);
 await page.locator('button[role="tab"]:has-text("站点与手册")').click();
 await page.waitForTimeout(800);
 check('default icon hint is info icon', (await page.locator('main').innerText()).includes('使用默认图标（信息图标）'));
