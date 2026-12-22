@@ -2,7 +2,8 @@ export function fmtMoney(micro: number): string {
   const n = Number(micro || 0) / 1_000_000;
   const abs = Math.abs(n);
   let s: string;
-  if (abs >= 1000) s = abs.toFixed(0);
+  // 大额也保留两位小数：之前 >=1000 时 toFixed(0) 四舍五入到整元，余额看起来「卡在」某个整数上
+  if (abs >= 1000) s = abs.toFixed(2);
   else s = abs.toFixed(4).replace(/0+$/, "").replace(/\.$/, "");
   const parts = s.split(".");
   if (!parts[1] || parts[1].length < 2) s = parts[0] + "." + ((parts[1] || "") + "00").slice(0, 2);
