@@ -20,6 +20,8 @@ CREATE TABLE IF NOT EXISTS users(
   disabled_reason TEXT NOT NULL DEFAULT '',
   daily_limit INTEGER NOT NULL DEFAULT 0,
   guide_read INTEGER NOT NULL DEFAULT 0,
+  email TEXT NOT NULL DEFAULT '',
+  email_verified INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
 );
 
@@ -88,6 +90,32 @@ CREATE TABLE IF NOT EXISTS providers(
   type TEXT NOT NULL DEFAULT 'openai',
   base_url TEXT NOT NULL DEFAULT '',
   api_key TEXT NOT NULL DEFAULT '',
+  markup TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS captchas(
+  id TEXT PRIMARY KEY,
+  code TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS email_codes(
+  username TEXT PRIMARY KEY,
+  email TEXT NOT NULL,
+  code TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS email_outbox(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  to_addr TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  body TEXT NOT NULL,
+  code TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL
 );
 
@@ -354,6 +382,16 @@ def init_db() -> None:
     with get_db() as conn:
         conn.executescript(SCHEMA)
 
+        # lightweight migrations for existing databases
+        user_cols = {r[1] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
+        if "email" not in user_cols:
+            conn.execute("ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT ''")
+        if "email_verified" not in user_cols:
+            conn.execute("ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0")
+        prov_cols = {r[1] for r in conn.execute("PRAGMA table_info(providers)").fetchall()}
+        if "markup" not in prov_cols:
+            conn.execute("ALTER TABLE providers ADD COLUMN markup TEXT NOT NULL DEFAULT ''")
+
         if not conn.execute("SELECT 1 FROM users WHERE username=?", (config.DEFAULT_ADMIN_USERNAME,)).fetchone():
             admin_balance = 10_000_000  # 首次建库给管理员的初始余额（元 × 1e6，即 10 元）
             conn.execute(
@@ -392,6 +430,21 @@ def init_db() -> None:
             "tf_auth_scopes": "openid profile email",
             "tf_auth_allow_register": "1",
             "tf_auth_redirect_uri": "",
+            "private_skills": "[]",
+            "captcha_provider": "off",
+            "captcha_site_key": "",
+            "captcha_secret_key": "",
+            "captcha_on_login": "0",
+            "captcha_on_register": "0",
+            "smtp_host": "",
+            "smtp_port": "587",
+            "smtp_username": "",
+            "smtp_password": "",
+            "smtp_from": "",
+            "smtp_tls": "starttls",
+            "email_required": "0",
+            "email_verify_required": "0",
+            "email_dev_mode": "0",
         }
         for k, v in defaults.items():
             if conn.execute("SELECT 1 FROM settings WHERE key=?", (k,)).fetchone() is None:

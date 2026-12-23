@@ -1,3 +1,4 @@
+import asyncio
 import json
 import re
 import secrets
@@ -195,11 +196,31 @@ async def admin_adjust_balance(username: str, request: Request):
 
 def _provider_out(r) -> dict:
     key = r["api_key"] or ""
+    keys = r.keys()
     return {
         "id": r["id"], "name": r["name"], "type": r["type"], "baseUrl": r["base_url"],
         "hasKey": bool(key), "apiKeyHint": ("••••" + key[-4:]) if len(key) >= 8 else ("••••" if key else ""),
+        "markup": (r["markup"] if "markup" in keys else "") or "",
         "createdAt": r["created_at"],
     }
+
+
+PROVIDER_TYPES = ("openai", "openai_responses", "anthropic", "mock")
+
+
+def _norm_provider_markup(raw) -> str:
+    s = str(raw if raw is not None else "").strip()
+    if not s:
+        return ""
+    from decimal import Decimal, InvalidOperation
+
+    try:
+        d = Decimal(s)
+    except (InvalidOperation, ValueError):
+        raise ApiError(400, "接口倍率格式不正确")
+    if not d.is_finite() or d < 0 or d > 100:
+        raise ApiError(400, "接口倍率超出范围")
+    return format(d.normalize(), "f")
 
 
 @router.get("/api/admin/providers")
@@ -218,16 +239,17 @@ async def admin_create_provider(request: Request):
     ptype = str(body.get("type") or "openai").lower()
     base_url = str(body.get("baseUrl") or "").strip()[:500]
     api_key = str(body.get("apiKey") or "").strip()[:500]
+    markup = _norm_provider_markup(body.get("markup"))
     if not name:
         raise ApiError(400, "接口名称不能为空")
-    if ptype not in ("openai", "anthropic", "mock"):
-        raise ApiError(400, "接口类型只支持 openai（OpenAI 兼容）、anthropic、mock（内置演示）")
+    if ptype not in PROVIDER_TYPES:
+        raise ApiError(400, "接口类型只支持 openai（OpenAI 兼容）、openai_responses（OpenAI Responses）、anthropic、mock（内置演示）")
     if ptype != "mock" and not base_url:
         raise ApiError(400, "请填写 Base URL")
     pid = "p_" + new_id()
     with get_db() as conn:
-        conn.execute("INSERT INTO providers(id, name, type, base_url, api_key, created_at) VALUES(?,?,?,?,?,?)",
-                     (pid, name, ptype, base_url, api_key, now_ms()))
+        conn.execute("INSERT INTO providers(id, name, type, base_url, api_key, markup, created_at) VALUES(?,?,?,?,?,?,?)",
+                     (pid, name, ptype, base_url, api_key, markup, now_ms()))
         row = conn.execute("SELECT * FROM providers WHERE id=?", (pid,)).fetchone()
         return _provider_out(row)
 
@@ -245,7 +267,7 @@ async def admin_patch_provider(provider_id: str, request: Request):
             sets.append("name=?")
             vals.append(str(body.get("name") or "").strip()[:60] or row["name"])
         if "type" in body:
-            if body["type"] not in ("openai", "anthropic", "mock"):
+            if body["type"] not in PROVIDER_TYPES:
                 raise ApiError(400, "接口类型不合法")
             sets.append("type=?")
             vals.append(body["type"])
@@ -255,6 +277,9 @@ async def admin_patch_provider(provider_id: str, request: Request):
         if "apiKey" in body and body.get("apiKey"):
             sets.append("api_key=?")
             vals.append(str(body.get("apiKey"))[:500])
+        if "markup" in body:
+            sets.append("markup=?")
+            vals.append(_norm_provider_markup(body.get("markup")))
         if sets:
             vals.append(provider_id)
             conn.execute(f"UPDATE providers SET {', '.join(sets)} WHERE id=?", vals)
@@ -1073,3 +1098,168 @@ async def admin_test_auth(request: Request):
         }
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "message": f"连接失败：{type(e).__name__}: {e}"}
+
+
+# ---- captcha settings（验证码） ----
+
+def _captcha_out(conn) -> dict:
+    from .captcha import captcha_config
+
+    cfg = captcha_config(conn)
+    secret = cfg["secret_key"]
+    provider = cfg["provider"] if cfg["provider"] in ("off", "turnstile", "hcaptcha", "image") else "off"
+    return {
+        "provider": provider,
+        "siteKey": cfg["site_key"],
+        "hasSecret": bool(secret),
+        "secretHint": ("••••" + secret[-4:]) if len(secret) >= 8 else ("••••" if secret else ""),
+        "onLogin": cfg["on_login"],
+        "onRegister": cfg["on_register"],
+    }
+
+
+@router.get("/api/admin/captcha")
+async def admin_captcha_settings(request: Request):
+    require_admin(request)
+    with get_db() as conn:
+        return _captcha_out(conn)
+
+
+@router.put("/api/admin/captcha")
+async def admin_save_captcha_settings(request: Request):
+    require_admin(request)
+    body = await request.json()
+    with get_db() as conn:
+        provider = str(body.get("provider") or get_setting(conn, "captcha_provider", "off")).strip().lower()
+        if provider not in ("off", "turnstile", "hcaptcha", "image"):
+            raise ApiError(400, "验证码类型不合法")
+        set_setting(conn, "captcha_provider", provider)
+        if "siteKey" in body:
+            set_setting(conn, "captcha_site_key", str(body.get("siteKey") or "").strip()[:200])
+        if body.get("clearSecret"):
+            set_setting(conn, "captcha_secret_key", "")
+        if "secretKey" in body:
+            sk = str(body.get("secretKey") or "").strip()
+            if sk:
+                set_setting(conn, "captcha_secret_key", sk[:300])
+        if "onLogin" in body:
+            set_setting(conn, "captcha_on_login", "1" if body["onLogin"] else "0")
+        if "onRegister" in body:
+            set_setting(conn, "captcha_on_register", "1" if body["onRegister"] else "0")
+        out = _captcha_out(conn)
+        if (out["onLogin"] or out["onRegister"]) and provider in ("turnstile", "hcaptcha"):
+            if not out["siteKey"] or not out["hasSecret"]:
+                raise ApiError(400, "开启外部验证码前请先填写 Site Key 与 Secret Key")
+        return out
+
+
+# ---- email / SMTP settings（邮件与邮箱验证） ----
+
+def _email_out(conn) -> dict:
+    from ..services.mailer import email_config
+
+    cfg = email_config(conn)
+    pw = cfg["password"]
+    return {
+        "smtpHost": cfg["host"],
+        "smtpPort": str(cfg["port"]),
+        "smtpUsername": cfg["username"],
+        "hasPassword": bool(pw),
+        "passwordHint": ("••••" + pw[-4:]) if len(pw) >= 8 else ("••••" if pw else ""),
+        "smtpFrom": cfg["from"],
+        "smtpTls": cfg["tls"] if cfg["tls"] in ("starttls", "ssl", "none") else "starttls",
+        "emailRequired": get_setting(conn, "email_required", "0") == "1",
+        "emailVerifyRequired": get_setting(conn, "email_verify_required", "0") == "1",
+        "emailDevMode": cfg["dev_mode"],
+    }
+
+
+@router.get("/api/admin/email")
+async def admin_email_settings(request: Request):
+    require_admin(request)
+    with get_db() as conn:
+        return _email_out(conn)
+
+
+@router.put("/api/admin/email")
+async def admin_save_email_settings(request: Request):
+    require_admin(request)
+    body = await request.json()
+    with get_db() as conn:
+        if "smtpHost" in body:
+            set_setting(conn, "smtp_host", str(body.get("smtpHost") or "").strip()[:200])
+        if "smtpPort" in body:
+            try:
+                port = int(body.get("smtpPort") or 587)
+            except (TypeError, ValueError):
+                raise ApiError(400, "端口格式不正确")
+            if port < 1 or port > 65535:
+                raise ApiError(400, "端口超出范围")
+            set_setting(conn, "smtp_port", str(port))
+        if "smtpUsername" in body:
+            set_setting(conn, "smtp_username", str(body.get("smtpUsername") or "").strip()[:200])
+        if body.get("clearPassword"):
+            set_setting(conn, "smtp_password", "")
+        if "smtpPassword" in body:
+            pwd = str(body.get("smtpPassword") or "")
+            if pwd:
+                set_setting(conn, "smtp_password", pwd[:300])
+        if "smtpFrom" in body:
+            set_setting(conn, "smtp_from", str(body.get("smtpFrom") or "").strip()[:200])
+        if "smtpTls" in body:
+            tls = str(body.get("smtpTls") or "starttls").lower()
+            if tls not in ("starttls", "ssl", "none"):
+                raise ApiError(400, "加密方式不合法")
+            set_setting(conn, "smtp_tls", tls)
+        if "emailRequired" in body:
+            set_setting(conn, "email_required", "1" if body["emailRequired"] else "0")
+        if "emailVerifyRequired" in body:
+            set_setting(conn, "email_verify_required", "1" if body["emailVerifyRequired"] else "0")
+        if "emailDevMode" in body:
+            set_setting(conn, "email_dev_mode", "1" if body["emailDevMode"] else "0")
+        return _email_out(conn)
+
+
+@router.post("/api/admin/email/test")
+async def admin_test_email(request: Request):
+    require_admin(request)
+    body = await request.json()
+    to = str(body.get("to") or "").strip()
+    if not to or not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", to):
+        raise ApiError(400, "请输入正确的收件邮箱")
+    from ..services import mailer
+
+    ok, err = await asyncio.to_thread(mailer.send_mail, to, "TF AI 测试邮件", "这是一封来自 TF AI 的测试邮件。", "")
+    return {"ok": ok, "message": "测试邮件已发送" if ok else (err or "发送失败")}
+
+
+@router.get("/api/admin/email/outbox")
+async def admin_email_outbox(request: Request):
+    require_admin(request)
+    from ..services.mailer import get_outbox
+
+    return {"emails": get_outbox(30)}
+
+
+# ---- skills（私密技能配置） ----
+
+@router.get("/api/admin/skills")
+async def admin_skills(request: Request):
+    require_admin(request)
+    from ..tools.skills_tools import SKILL_LABELS, SKILL_NAMES, private_skill_names
+
+    priv = private_skill_names()
+    return {"skills": [{"name": n, "label": SKILL_LABELS.get(n, n), "private": n in priv} for n in SKILL_NAMES]}
+
+
+@router.put("/api/admin/skills")
+async def admin_save_skills(request: Request):
+    require_admin(request)
+    body = await request.json()
+    from ..tools.skills_tools import SKILL_LABELS, SKILL_NAMES
+
+    raw = body.get("private") or []
+    priv = {str(x) for x in raw if str(x) in SKILL_NAMES}
+    with get_db() as conn:
+        set_setting(conn, "private_skills", json.dumps(sorted(priv), ensure_ascii=False))
+    return {"skills": [{"name": n, "label": SKILL_LABELS.get(n, n), "private": n in priv} for n in SKILL_NAMES]}

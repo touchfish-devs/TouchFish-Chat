@@ -215,6 +215,55 @@ delta_charged = pre - post
 check("markup doubles charge", delta_cost > 0 and abs(delta_charged - delta_cost * 2) <= 2 and abs((cu2["totals"]["charged_micro"] - cu2["totals"]["cost_micro"]) - delta_cost) <= 2, (pre, post, delta_cost, delta_charged, cu2["totals"]))
 admin.put("/api/admin/config", json={"markup": 1})
 
+# --- per-provider markup (× global markup) ---
+p3r = admin.post("/api/admin/providers", json={"name": "倍率演示", "type": "mock", "markup": "3"})
+check("create provider with markup", p3r.status_code == 200 and p3r.json()["markup"] == "3", p3r.text[:150])
+pid3 = p3r.json()["id"]
+check("invalid provider markup rejected", admin.post("/api/admin/providers", json={"name": "x", "type": "mock", "markup": "abc"}).status_code == 400)
+r = admin.patch(f"/api/admin/providers/{pid3}", json={"markup": "4"})
+check("patch provider markup", r.status_code == 200 and r.json()["markup"] == "4", r.text[:120])
+check("patch invalid provider markup rejected", admin.patch(f"/api/admin/providers/{pid3}", json={"markup": "abc"}).status_code == 400)
+admin.patch(f"/api/admin/providers/{pid3}", json={"markup": "3"})
+plist = admin.get("/api/admin/providers").json()["providers"]
+check("provider list exposes markup", any(p["id"] == pid3 and p["markup"] == "3" for p in plist), str(plist)[:200])
+r = admin.post("/api/admin/models", json={"id": "demo_m3", "label": "倍率模型", "providerId": pid3, "upstreamName": "demo", "enabled": True, "supportsReasoning": False, "prices": {"input": "2", "output": "4", "cacheRead": "0.5", "cacheWrite5m": "1", "cacheWrite1h": "1"}})
+check("create mock model for markup", r.status_code == 200, r.text[:150])
+mc = stu.post("/api/chats", json={"mode": "general"}).json()
+pre_b = stu.get("/auth/me").json()["balance"]
+cm1, em1, rm1 = stream_send(stu, mc["id"], {"parts": [{"type": "text", "text": "你好呀"}], "model": "demo_m3"})
+post_b = stu.get("/auth/me").json()["balance"]
+cu_m = stu.get(f"/api/chats/{mc['id']}/usage").json()["totals"]
+check(
+    "provider markup multiplies charge",
+    cm1 == 200 and rm1["done"] and cu_m["cost_micro"] > 0 and abs((pre_b - post_b) - cu_m["cost_micro"] * 3) <= 6,
+    (pre_b, post_b, cu_m),
+)
+admin.put("/api/admin/config", json={"markup": 2})
+pre_b2 = stu.get("/auth/me").json()["balance"]
+cost0 = cu_m["cost_micro"]
+cm2, em2, rm2 = stream_send(stu, mc["id"], {"parts": [{"type": "text", "text": "再说一遍"}], "model": "demo_m3"})
+post_b2 = stu.get("/auth/me").json()["balance"]
+cu_m2 = stu.get(f"/api/chats/{mc['id']}/usage").json()["totals"]
+cost_delta = cu_m2["cost_micro"] - cost0
+check(
+    "global markup multiplies provider markup",
+    cm2 == 200 and rm2["done"] and cost_delta > 0 and abs((pre_b2 - post_b2) - cost_delta * 6) <= 12,
+    (pre_b2, post_b2, cost_delta, cu_m2),
+)
+admin.put("/api/admin/config", json={"markup": 1})
+admin.delete("/api/admin/models/demo_m3")
+admin.delete(f"/api/admin/providers/{pid3}")
+
+# --- preset intent marker must not become the chat title ---
+tc = stu.post("/api/chats", json={"mode": "general"}).json()
+code_t, ev_t, res_t = stream_send(stu, tc["id"], {"parts": [{"type": "text", "text": "[[intent:解题]]"}, {"type": "text", "text": "请帮我分析这道二次函数题"}]})
+td = stu.get(f"/api/chats/{tc['id']}").json()
+check(
+    "intent marker excluded from auto title",
+    code_t == 200 and res_t["done"] and td["chat"]["title"] == "请帮我分析这道二次函数题" and "意图" not in td["chat"]["title"],
+    td["chat"]["title"],
+)
+
 # --- deepseek search config + effort off + web toggle ---
 sd = admin.get("/api/admin/models").json().get("search") or {}
 check("admin search settings default", sd.get("deepseekApiKeySet") is False and sd.get("deepseekNativeTools") is True and sd.get("deepseekApiBase") == "https://api.deepseek.com", sd)
@@ -463,6 +512,158 @@ check("cli revoke_admin", "已取消 free1 的管理员身份" in r.stdout and f
 r = subprocess.run([sys.executable, "promote_admin.py", "nobody"], cwd="D:/TFAI/backend", capture_output=True, text=True, encoding="utf-8", env=_env)
 check("cli missing user", "找不到账号" in r.stdout and r.returncode == 1, r.stdout)
 
+# --- captcha (image + external config) ---
+import sqlite3 as _sqlite3
+
+
+def _db():
+    con = _sqlite3.connect("D:/TFAI/backend/data/app.db")
+    con.row_factory = _sqlite3.Row
+    return con
+
+
+opts0 = anon.get("/auth/options").json()
+check(
+    "options expose captcha/email defaults",
+    opts0["captcha"]["provider"] == "off" and opts0["captcha"]["login"] is False and opts0["email"]["required"] is False and opts0["email"]["verifyRequired"] is False,
+    opts0,
+)
+r = admin.put("/api/admin/captcha", json={"provider": "turnstile", "onLogin": True, "onRegister": False})
+check("turnstile without keys rejected", r.status_code == 400 and "Site Key" in r.text, r.text[:150])
+check("admin captcha needs admin", stu.put("/api/admin/captcha", json={"provider": "image"}).status_code == 403)
+r = admin.put("/api/admin/captcha", json={"provider": "image", "onLogin": True, "onRegister": True})
+check("save image captcha config", r.status_code == 200 and r.json()["provider"] == "image" and r.json()["onLogin"] is True and r.json()["onRegister"] is True, r.text[:200])
+opts1 = anon.get("/auth/options").json()
+check(
+    "options reflect captcha on",
+    opts1["captcha"]["provider"] == "image" and opts1["captcha"]["login"] is True and opts1["captcha"]["register"] is True and opts1["captcha"]["siteKey"] == "",
+    opts1["captcha"],
+)
+r = anon.get("/auth/captcha")
+check("image captcha endpoint", r.status_code == 200 and r.json()["id"].startswith("cap_") and r.json()["image"].startswith("data:image/png;base64,"), r.text[:120])
+cap_id = r.json()["id"]
+with _db() as con:
+    cap_code = con.execute("SELECT code FROM captchas WHERE id=?", (cap_id,)).fetchone()["code"]
+cap_client = client()
+r = cap_client.post("/auth/register", json={"username": "capuser", "password": "password123"})
+check("register requires captcha code", r.status_code == 400 and r.json().get("code") == "captcha_required", r.text[:150])
+r = cap_client.post("/auth/register", json={"username": "capuser", "password": "password123", "captchaId": cap_id, "captchaCode": "ZZZZ"})
+check("wrong captcha rejected", r.status_code == 400 and r.json().get("code") == "captcha_wrong", r.text[:150])
+r = cap_client.post("/auth/register", json={"username": "capuser", "password": "password123", "captchaId": cap_id, "captchaCode": cap_code})
+check("captcha is single-use", r.status_code == 400 and r.json().get("code") == "captcha_expired", r.text[:150])
+cap2 = anon.get("/auth/captcha").json()
+cap_id2 = cap2["id"]
+with _db() as con:
+    cap_code2 = con.execute("SELECT code FROM captchas WHERE id=?", (cap_id2,)).fetchone()["code"]
+r = cap_client.post("/auth/register", json={"username": "capuser", "password": "password123", "captchaId": cap_id2, "captchaCode": cap_code2.lower()})
+check("register with valid captcha", r.status_code == 200 and r.json()["username"] == "capuser", r.text[:150])
+cap3 = anon.get("/auth/captcha").json()
+with _db() as con:
+    cap_code3 = con.execute("SELECT code FROM captchas WHERE id=?", (cap3["id"],)).fetchone()["code"]
+r = anon.post("/auth/login", json={"username": "capuser", "password": "password123"})
+check("login requires captcha", r.status_code == 400 and r.json().get("code") == "captcha_required", r.text[:150])
+r = anon.post("/auth/login", json={"username": "capuser", "password": "password123", "captchaId": cap3["id"], "captchaCode": cap_code3})
+check("login with valid captcha", r.status_code == 200 and r.json()["username"] == "capuser", r.text[:150])
+r = admin.put("/api/admin/captcha", json={"provider": "hcaptcha", "siteKey": "site-123", "secretKey": "secret-abcdef", "onLogin": False, "onRegister": True})
+hc = r.json()
+check("external captcha config masked", r.status_code == 200 and hc["provider"] == "hcaptcha" and hc["hasSecret"] is True and "secret-abcdef" not in r.text and hc["onRegister"] is True, r.text[:200])
+opt_ext = anon.get("/auth/options").json()["captcha"]
+check("options expose external site key", opt_ext["provider"] == "hcaptcha" and opt_ext["siteKey"] == "site-123" and opt_ext["register"] is True and opt_ext["login"] is False, opt_ext)
+r = client().post("/auth/register", json={"username": "extuser", "password": "password123"})
+check("external captcha requires token", r.status_code == 400 and r.json().get("code") == "captcha_required", r.text[:150])
+r = admin.put("/api/admin/captcha", json={"provider": "off", "onLogin": False, "onRegister": False, "clearSecret": True})
+check("disable captcha", r.status_code == 200 and r.json()["provider"] == "off" and r.json()["hasSecret"] is False, r.text[:150])
+opts2 = anon.get("/auth/options").json()
+check("options captcha off", opts2["captcha"]["provider"] == "off" and opts2["captcha"]["login"] is False and opts2["captcha"]["register"] is False, opts2["captcha"])
+check("captcha endpoint 400 when off", anon.get("/auth/captcha").status_code == 400)
+
+# --- email + email verification (dev outbox) ---
+r = admin.put("/api/admin/email", json={"emailRequired": True, "emailVerifyRequired": True, "emailDevMode": True, "smtpHost": "smtp.example.com", "smtpPort": "465", "smtpUsername": "mailer@example.com", "smtpPassword": "smtp-secret-pass", "smtpFrom": "TF AI <mailer@example.com>", "smtpTls": "ssl"})
+em = r.json()
+check(
+    "save email settings",
+    r.status_code == 200 and em["emailRequired"] and em["emailVerifyRequired"] and em["emailDevMode"] and em["hasPassword"]
+    and "smtp-secret-pass" not in r.text and em["smtpHost"] == "smtp.example.com" and em["smtpTls"] == "ssl",
+    r.text[:300],
+)
+check("bad smtp port rejected", admin.put("/api/admin/email", json={"smtpPort": "abc"}).status_code == 400)
+opts_e = anon.get("/auth/options").json()["email"]
+check("options expose email requirements", opts_e["required"] is True and opts_e["verifyRequired"] is True, opts_e)
+check("test email validates address", admin.post("/api/admin/email/test", json={"to": "bad"}).status_code == 400)
+r = admin.post("/api/admin/email/test", json={"to": "admin@example.com"})
+check("test email ok in dev mode", r.status_code == 200 and r.json()["ok"] is True, r.text[:150])
+outbox0 = admin.get("/api/admin/email/outbox").json()["emails"]
+check("outbox has test mail", any(e["to"] == "admin@example.com" for e in outbox0), str(outbox0)[:200])
+check("student cannot read email settings", stu.get("/api/admin/email").status_code == 403)
+check("student cannot read outbox", stu.get("/api/admin/email/outbox").status_code == 403)
+mu = client()
+r = mu.post("/auth/register", json={"username": "mailuser", "password": "password123"})
+check("register requires email when verify required", r.status_code == 400 and "邮箱" in r.text, r.text[:150])
+r = mu.post("/auth/register", json={"username": "mailuser", "password": "password123", "email": "not-an-email"})
+check("register rejects bad email", r.status_code == 400 and "邮箱格式" in r.text, r.text[:150])
+r = mu.post("/auth/register", json={"username": "mailuser", "password": "password123", "email": "MailUser@Example.com"})
+rj = r.json()
+check("register needs verification", r.status_code == 200 and rj.get("needsVerification") is True and rj.get("username") == "mailuser" and rj.get("email") == "m***@example.com", r.text[:200])
+check("no session before email verified", mu.get("/auth/me").status_code == 401)
+outbox1 = admin.get("/api/admin/email/outbox").json()["emails"]
+latest = next((e for e in outbox1 if e["to"] == "mailuser@example.com"), None)
+check("verification email in outbox", latest is not None and len(latest["code"]) == 6 and latest["code"] in latest["body"] and "邮箱验证码" in latest["subject"], str(latest)[:200])
+code_mail = latest["code"] if latest else "000000"
+r = client().post("/auth/register", json={"username": "mailuser2", "password": "password123", "email": "mailuser@example.com"})
+check("duplicate email rejected", r.status_code == 409 and "邮箱" in r.text, r.text[:150])
+r = login(mu, "mailuser", "password123")
+check(
+    "login before verify blocked with email_unverified",
+    r.status_code == 403 and r.json().get("code") == "email_unverified" and r.json().get("username") == "mailuser" and r.json().get("email") == "m***@example.com",
+    r.text[:200],
+)
+check("verify-email requires 6 digits", mu.post("/auth/verify-email", json={"username": "mailuser", "code": "abc"}).status_code == 400)
+wrong_mail = "000001" if code_mail != "000001" else "000002"
+r = mu.post("/auth/verify-email", json={"username": "mailuser", "code": wrong_mail})
+check("wrong email code rejected", r.status_code == 400 and "不正确" in r.text, r.text[:150])
+r = mu.post("/auth/verify-email", json={"username": "mailuser", "code": code_mail})
+check("verify email logs in", r.status_code == 200 and r.json()["username"] == "mailuser" and r.json().get("emailVerified") is True and r.json().get("email") == "mailuser@example.com", r.text[:200])
+check("session after verify", mu.get("/auth/me").json().get("username") == "mailuser")
+check("verified login without captcha", login(client(), "mailuser", "password123").status_code == 200)
+mu3 = client()
+r = mu3.post("/auth/register", json={"username": "mailuser3", "password": "password123", "email": "three@example.com"})
+check("third user needs verification", r.status_code == 200 and r.json().get("needsVerification") is True, r.text[:150])
+r = mu3.post("/auth/resend-verification", json={"username": "mailuser3"})
+check("resend cooldown enforced", r.status_code == 429, r.text[:120])
+with _db() as con:
+    con.execute("UPDATE email_codes SET created_at = created_at - 61000 WHERE username='mailuser3'")
+    con.commit()
+r = mu3.post("/auth/resend-verification", json={"username": "mailuser3"})
+check("resend after cooldown ok", r.status_code == 200 and r.json().get("ok") is True and r.json().get("email") == "t***@example.com", r.text[:150])
+outbox2 = admin.get("/api/admin/email/outbox").json()["emails"]
+latest3 = next((e for e in outbox2 if e["to"] == "three@example.com"), None)
+r = mu3.post("/auth/verify-email", json={"username": "mailuser3", "code": latest3["code"] if latest3 else "000000"})
+check("resend code verifies", r.status_code == 200 and r.json().get("emailVerified") is True, r.text[:150])
+r = mu3.post("/auth/resend-verification", json={"username": "mailuser3"})
+check("resend for verified user reports verified", r.status_code == 200 and r.json().get("emailVerified") is True, r.text[:120])
+r = admin.put("/api/admin/email", json={"emailRequired": False, "emailVerifyRequired": False, "emailDevMode": False, "smtpHost": "", "smtpUsername": "", "clearPassword": True, "smtpFrom": "", "smtpTls": "starttls", "smtpPort": "587"})
+check("reset email settings", r.status_code == 200 and r.json()["emailVerifyRequired"] is False and r.json()["hasPassword"] is False, r.text[:150])
+carol = client()
+r = carol.post("/auth/register", json={"username": "localcarol", "password": "password123", "email": "carol@example.com"})
+check("register with email without verification requirement", r.status_code == 200 and r.json().get("email") == "carol@example.com" and r.json().get("emailVerified") is False, r.text[:200])
+
+# --- private skills admin ---
+r = admin.get("/api/admin/skills")
+sk = r.json()["skills"] if r.status_code == 200 else []
+check("admin skills list", r.status_code == 200 and len(sk) >= 8 and all(s["private"] is False for s in sk), str(sk)[:200])
+check("student cannot read skills admin", stu.get("/api/admin/skills").status_code == 403)
+check("student cannot save skills admin", stu.put("/api/admin/skills", json={"private": ["visualize"]}).status_code == 403)
+r = admin.put("/api/admin/skills", json={"private": ["visualize", "oi-talk", "bogus"]})
+skj = r.json()["skills"]
+check("save private skills", r.status_code == 200 and sorted(s["name"] for s in skj if s["private"]) == ["oi-talk", "visualize"], str(skj)[:300])
+r = admin.get("/api/admin/skills")
+check("private skills persisted", any(s["name"] == "visualize" and s["private"] for s in r.json()["skills"]))
+with _db() as con:
+    pv = con.execute("SELECT value FROM settings WHERE key='private_skills'").fetchone()["value"]
+check("private skills setting stored", "visualize" in pv and "bogus" not in pv, pv)
+r = admin.put("/api/admin/skills", json={"private": []})
+check("clear private skills", r.status_code == 200 and all(s["private"] is False for s in r.json()["skills"]))
+
 # --- TouchFish Auth (OIDC) integration with a local mock provider ---
 import base64 as _b64
 import hashlib as _hashlib
@@ -473,8 +674,10 @@ from urllib.parse import parse_qs, urlparse
 _tf_state = {
     "forms": [],
     "users": {
-        "code-alice": {"sub": "sub_alice_1", "preferred_username": "tf_alice", "name": "Alice TF"},
-        "code-bob": {"sub": "sub_bob_2", "preferred_username": "tf_bob", "name": "Bob TF"},
+        "code-alice": {"sub": "sub_alice_1", "preferred_username": "tf_alice", "name": "Alice TF", "email": "alice@example.com", "email_verified": True},
+        "code-bob": {"sub": "sub_bob_2", "preferred_username": "tf_bob", "name": "Bob TF", "email": "bob@example.com", "email_verified": True},
+        "code-carol": {"sub": "sub_carol_3", "preferred_username": "tf_carol", "name": "Carol TF", "email": "Carol@Example.com", "email_verified": True},
+        "code-dave": {"sub": "sub_dave_4", "preferred_username": "tf_dave", "name": "Dave TF", "email": "carol@example.com", "email_verified": False},
     },
 }
 
@@ -560,6 +763,11 @@ check(
     me_tf.status_code == 200 and me_tf.json()["username"] == "tf_alice" and me_tf.json()["displayName"] == "Alice TF" and me_tf.json()["balance"] == 1_500_000,
     me_tf.text[:200],
 )
+check(
+    "touchfish stores verified email on new account",
+    me_tf.json().get("email") == "alice@example.com" and me_tf.json().get("emailVerified") is True,
+    me_tf.text[:200],
+)
 led_tf = tf_client.get("/api/billing").json()["credits"]
 check("touchfish created ledger entry", any(c["kind"] == "gift" and c["amount"] == 1_500_000 and "TouchFish" in c["note"] for c in led_tf), led_tf[:3])
 form = _tf_state["forms"][-1]
@@ -579,6 +787,26 @@ r = tf_client.get("/auth/touchfish/start", follow_redirects=False)
 st3 = parse_qs(urlparse(r.headers["location"]).query)["state"][0]
 r = tf_client.get("/auth/touchfish/callback", params={"state": st3, "error": "access_denied"}, follow_redirects=False)
 check("touchfish denied redirects with error", r.status_code == 302 and "auth_error=denied" in r.headers.get("location", ""), r.headers.get("location"))
+tf_carol = client()
+r = tf_carol.get("/auth/touchfish/start", follow_redirects=False)
+st_c = parse_qs(urlparse(r.headers["location"]).query)["state"][0]
+r = tf_carol.get("/auth/touchfish/callback", params={"code": "code-carol", "state": st_c}, follow_redirects=False)
+me_c = tf_carol.get("/auth/me")
+check(
+    "touchfish matches existing local user by verified email",
+    r.status_code == 302 and me_c.status_code == 200 and me_c.json().get("username") == "localcarol" and me_c.json().get("emailVerified") is True,
+    (r.status_code, me_c.text[:200]),
+)
+tf_dave = client()
+r = tf_dave.get("/auth/touchfish/start", follow_redirects=False)
+st_d = parse_qs(urlparse(r.headers["location"]).query)["state"][0]
+r = tf_dave.get("/auth/touchfish/callback", params={"code": "code-dave", "state": st_d}, follow_redirects=False)
+me_d = tf_dave.get("/auth/me")
+check(
+    "touchfish unverified email does not match existing account",
+    me_d.status_code == 200 and me_d.json().get("username") == "tf_dave" and (me_d.json().get("email") or "") == "",
+    me_d.text[:200],
+)
 
 admin.put("/api/admin/auth", json={"allowRegister": False})
 tf_client3 = client()

@@ -63,6 +63,27 @@ def parts_plain_text(parts: list, include_quotes: bool = True) -> str:
     return "\n".join(x for x in out if x).strip()
 
 
+def title_text(parts: list) -> str:
+    """用于自动生成对话标题的文本：只取真正的文字，跳过意图/引用等标记与附件。"""
+    texts: list[str] = []
+    files: list[str] = []
+    for p in parts or []:
+        if not isinstance(p, dict):
+            continue
+        if p.get("type") == "text":
+            t = str(p.get("text") or "")
+            if t.strip() and not parse_marker(t):
+                texts.append(t)
+        elif p.get("type") == "file":
+            name = str(p.get("filename") or "").strip()
+            if name:
+                files.append(name)
+    s = " ".join(" ".join(texts).split()).strip()
+    if s:
+        return s
+    return files[0] if files else ""
+
+
 def load_path(conn, chat_id: str, leaf_id: Optional[str] = None) -> list[dict]:
     if leaf_id is None:
         chat = conn.execute("SELECT leaf_id FROM chats WHERE id=?", (chat_id,)).fetchone()

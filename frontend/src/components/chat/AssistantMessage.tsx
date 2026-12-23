@@ -287,7 +287,9 @@ export function AssistantMessage({
                   })}
                   {sec.steps.length > 0 && (
                     <ul aria-label="步骤" className="mt-2 flex flex-col gap-1">
-                      {sec.steps.map((st) => (
+                      {sec.steps.map((st) => {
+                        const isPrivate = st.output === "（私密技能：内容不对外展示）";
+                        return (
                         <li key={st.toolCallId || st.label} className="text-[13.5px]">
                           <button
                             type="button"
@@ -295,8 +297,10 @@ export function AssistantMessage({
                               "inline-flex min-h-8 items-center gap-1.5 rounded-lg px-1.5 text-left hover:bg-wash",
                               st.state === "running" ? "text-ink-2" : "text-ink-3"
                             )}
-                            onClick={() => setOpenSteps((s) => ({ ...s, [st.toolCallId]: !s[st.toolCallId] }))}
-                            title={st.state === "output-error" ? `这一步失败，${brandName}会尝试其他方法` : undefined}
+                            onClick={() => {
+                              if (!isPrivate) setOpenSteps((s) => ({ ...s, [st.toolCallId]: !s[st.toolCallId] }));
+                            }}
+                            title={isPrivate ? "私密技能，内容不展示" : st.state === "output-error" ? `这一步失败，${brandName}会尝试其他方法` : undefined}
                           >
                             {st.state === "running" ? (
                               <Spinner size={13} />
@@ -308,15 +312,16 @@ export function AssistantMessage({
                               <IconCircle size={14} />
                             )}
                             <span>{st.label}</span>
-                            <IconChevronRight size={12} className={cls("transition-transform", openSteps[st.toolCallId] && "rotate-90")} />
+                            {!isPrivate && <IconChevronRight size={12} className={cls("transition-transform", openSteps[st.toolCallId] && "rotate-90")} />}
                           </button>
-                          {openSteps[st.toolCallId] && (
+                          {!isPrivate && openSteps[st.toolCallId] && (
                             <pre className="mt-1 max-h-64 overflow-auto scroll-thin whitespace-pre-wrap break-words rounded-xl bg-panel px-3 py-2 font-mono text-[12.5px] leading-relaxed text-ink-2">
                               {typeof st.output === "string" ? st.output : JSON.stringify(st.output ?? st.input ?? {}, null, 2)}
                             </pre>
                           )}
                         </li>
-                      ))}
+                        );
+                      })}
                     </ul>
                   )}
                 </div>

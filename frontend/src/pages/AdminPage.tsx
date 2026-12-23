@@ -13,7 +13,7 @@ import { ManualBlocks } from "../components/ManualDialog";
 import { Logo } from "../components/Logo";
 import type { ManualBlock, ManualTab } from "../types";
 
-type AdminTab = "users" | "models" | "site" | "audit" | "notices" | "invites" | "redeem" | "auth";
+type AdminTab = "users" | "models" | "site" | "audit" | "notices" | "invites" | "redeem" | "auth" | "skills";
 
 const TABS: { id: AdminTab; label: string }[] = [
   { id: "users", label: "用户与余额" },
@@ -24,6 +24,7 @@ const TABS: { id: AdminTab; label: string }[] = [
   { id: "invites", label: "邀请码" },
   { id: "redeem", label: "兑换码" },
   { id: "auth", label: "登录认证" },
+  { id: "skills", label: "Skills" },
 ];
 
 interface AdminUser {
@@ -74,7 +75,7 @@ export function AdminPage() {
       </header>
       <div className="shrink-0 px-4 sm:px-6">
         <div className="mx-auto w-full max-w-[68rem]">
-          <div className="xz-seg" role="tablist" aria-label="管理分类">
+          <div className="xz-seg scroll-thin max-w-full overflow-x-auto" role="tablist" aria-label="管理分类">
             {TABS.map((t) => (
               <button key={t.id} type="button" role="tab" aria-pressed={tab === t.id} onClick={() => setTab(t.id)}>
                 {t.label}
@@ -93,6 +94,7 @@ export function AdminPage() {
           {tab === "invites" && <InvitesTab tick={tick} />}
           {tab === "redeem" && <RedeemTab tick={tick} />}
           {tab === "auth" && <AuthTab />}
+          {tab === "skills" && <SkillsTab />}
         </div>
       </div>
     </div>
@@ -533,6 +535,7 @@ interface AdminProvider {
   baseUrl: string;
   hasKey: boolean;
   apiKeyHint: string;
+  markup?: string;
 }
 
 interface AdminModel {
@@ -561,7 +564,7 @@ const EFFORT_OPTS = [
 
 const effortOptText = (v: string, l: string) => (v === "off" ? "不思考" : `推理${l}`);
 
-const TYPE_LABELS: Record<string, string> = { openai: "OpenAI 兼容", anthropic: "Anthropic", mock: "内置演示" };
+const TYPE_LABELS: Record<string, string> = { openai: "OpenAI 兼容", openai_responses: "OpenAI Responses", anthropic: "Anthropic", mock: "内置演示" };
 
 function ModelsTab({ tick }: { tick: number }) {
   const [data, setData] = useState<any>(null);
@@ -658,12 +661,13 @@ function ModelsTab({ tick }: { tick: number }) {
             添加接口
           </button>
         </div>
-        <p className="mt-1 text-[13px] text-ink-3">配置模型服务商：OpenAI 兼容（DeepSeek、Qwen、Moonshot、OpenAI 等，填 Base URL 与 API Key）或 Anthropic。密钥只保存在服务器，不会回显。</p>
+        <p className="mt-1 text-[13px] text-ink-3">配置模型服务商：OpenAI 兼容（/chat/completions）、OpenAI Responses（/v1/responses）、Anthropic（/v1/messages）或内置演示。支持 DeepSeek、Qwen、Moonshot、OpenAI 等。密钥只保存在服务器，不会回显；每个接口可单独配置倍率。</p>
         <ul className="mt-2 flex flex-col gap-1.5">
           {providers.map((p) => (
             <li key={p.id} className="flex flex-wrap items-center gap-2 rounded-2xl bg-panel px-3.5 py-2.5">
               <span className="font-medium text-ink">{p.name}</span>
               <span className="rounded-full bg-sunken px-2 py-0.5 text-[12px] text-ink-2">{TYPE_LABELS[p.type] || p.type}</span>
+              {p.markup ? <span className="rounded-full bg-accent-soft px-2 py-0.5 text-[12px] text-accent-text">倍率 ×{p.markup}</span> : null}
               <span className="min-w-0 flex-1 truncate font-mono text-[12.5px] text-ink-3">{p.baseUrl || "（无需地址）"}</span>
               {p.hasKey && <span className="font-mono text-[12px] text-ink-3">{p.apiKeyHint}</span>}
               <button type="button" className="min-h-8 rounded-lg px-2.5 text-[13px] text-ink-2 hover:bg-selected" onClick={() => setProviderModal({ open: true, provider: p })}>编辑</button>
@@ -683,7 +687,7 @@ function ModelsTab({ tick }: { tick: number }) {
           </button>
         </div>
         <p className="mt-1 text-[13px] text-ink-3">
-          这里配置的模型学生可在输入框里选择。价格单位是 元 / 百万 token（成本价）；每次调用按 成本价 × 售价倍率 从余额扣费。停用的模型学生看不到。
+          这里配置的模型学生可在输入框里选择。价格单位是 元 / 百万 token（成本价）；每次调用按 成本价 × 全局售价倍率 × 接口倍率 从余额扣费。停用的模型学生看不到。
         </p>
         <ul className="mt-2 flex flex-col gap-2">
           {models.map((m) => {
@@ -731,7 +735,7 @@ function ModelsTab({ tick }: { tick: number }) {
           <div>
             <label className="xz-label" htmlFor="cfg-markup">售价倍率</label>
             <input id="cfg-markup" className="xz-input" value={markup} onChange={(e) => setMarkup(e.target.value)} inputMode="decimal" placeholder="1" />
-            <div className="xz-hint">扣费 = 成本价 × 倍率，从余额扣除。1 表示按成本价原价扣费。</div>
+            <div className="xz-hint">全局售价倍率：扣费 = 成本价 × 全局售价倍率 × 接口倍率（接口倍率留空按 1）。1 表示不额外加价。</div>
           </div>
           <div>
             <label className="xz-label" htmlFor="cfg-gift">初始余额（元）</label>
@@ -873,6 +877,7 @@ function ProviderDialog({ provider, onClose, onSaved }: { provider?: AdminProvid
   const [type, setType] = useState(provider?.type || "openai");
   const [baseUrl, setBaseUrl] = useState(provider?.baseUrl || "");
   const [apiKey, setApiKey] = useState("");
+  const [markup, setMarkup] = useState(provider?.markup || "");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const submit = async () => {
@@ -888,10 +893,10 @@ function ProviderDialog({ provider, onClose, onSaved }: { provider?: AdminProvid
     setBusy(true);
     try {
       if (provider) {
-        await api(`/api/admin/providers/${provider.id}`, { method: "PATCH", body: { name: name.trim(), type, baseUrl: baseUrl.trim(), apiKey: apiKey.trim() || undefined } });
+        await api(`/api/admin/providers/${provider.id}`, { method: "PATCH", body: { name: name.trim(), type, baseUrl: baseUrl.trim(), apiKey: apiKey.trim() || undefined, markup: markup.trim() } });
         toast("接口已保存");
       } else {
-        await api("/api/admin/providers", { body: { name: name.trim(), type, baseUrl: baseUrl.trim(), apiKey: apiKey.trim() } });
+        await api("/api/admin/providers", { body: { name: name.trim(), type, baseUrl: baseUrl.trim(), apiKey: apiKey.trim(), markup: markup.trim() } });
         toast("接口已添加");
       }
       onSaved();
@@ -913,6 +918,7 @@ function ProviderDialog({ provider, onClose, onSaved }: { provider?: AdminProvid
           <label className="xz-label" htmlFor="pv-type">类型</label>
           <select id="pv-type" className="xz-input" value={type} onChange={(e) => setType(e.target.value)}>
             <option value="openai">OpenAI 兼容（/chat/completions）</option>
+            <option value="openai_responses">OpenAI Responses（/v1/responses）</option>
             <option value="anthropic">Anthropic（/v1/messages）</option>
             <option value="mock">内置演示（无需网络）</option>
           </select>
@@ -922,7 +928,7 @@ function ProviderDialog({ provider, onClose, onSaved }: { provider?: AdminProvid
             <div>
               <label className="xz-label" htmlFor="pv-url">Base URL</label>
               <input id="pv-url" className="xz-input font-mono text-[13.5px]" value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder={type === "anthropic" ? "https://api.anthropic.com" : "https://api.deepseek.com/v1"} />
-              <div className="xz-hint">会自动补全 /chat/completions 或 /v1/messages 路径；也可以直接填完整接口地址。</div>
+              <div className="xz-hint">会自动补全 /chat/completions、/v1/responses 或 /v1/messages 路径；也可以直接填完整接口地址。</div>
             </div>
             <div>
               <label className="xz-label" htmlFor="pv-key">API Key</label>
@@ -930,6 +936,11 @@ function ProviderDialog({ provider, onClose, onSaved }: { provider?: AdminProvid
             </div>
           </>
         )}
+        <div>
+          <label className="xz-label" htmlFor="pv-markup">接口倍率（选填）</label>
+          <input id="pv-markup" className="xz-input" value={markup} onChange={(e) => setMarkup(e.target.value)} placeholder="留空按 1" inputMode="decimal" />
+          <div className="xz-hint">每个接口可单独设倍率；最终扣费 = 成本价 × 全局售价倍率 × 接口倍率。</div>
+        </div>
         {error && <div role="alert" className="rounded-xl bg-danger-soft px-3.5 py-2.5 text-[14px] text-danger-text">{error}</div>}
         <div className="flex justify-end gap-2">
           <button type="button" className="min-h-11 rounded-[10px] bg-sunken px-4 text-[15px] text-ink hover:bg-selected" onClick={onClose}>取消</button>
@@ -2452,6 +2463,344 @@ function AuthTab() {
           </button>
         </div>
       </section>
+      <CaptchaCard />
+      <EmailCard />
     </div>
+  );
+}
+
+// ===========================================================================
+// Captcha settings
+// ===========================================================================
+
+function CaptchaCard() {
+  const [cfg, setCfg] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [secret, setSecret] = useState("");
+  const [error, setError] = useState<string | null>(null);
+
+  const load = () => {
+    setLoading(true);
+    api<any>("/api/admin/captcha")
+      .then(setCfg)
+      .catch((e: any) => toast(e?.message || "加载失败", { danger: true }))
+      .finally(() => setLoading(false));
+  };
+  useEffect(() => {
+    load();
+  }, []);
+  const patch = (p: any) => setCfg((c: any) => ({ ...c, ...p }));
+
+  const save = async () => {
+    setError(null);
+    setSaving(true);
+    try {
+      const body: any = { provider: cfg.provider, siteKey: cfg.siteKey, onLogin: !!cfg.onLogin, onRegister: !!cfg.onRegister };
+      if (secret.trim()) body.secretKey = secret.trim();
+      const d = await api<any>("/api/admin/captcha", { method: "PUT", body });
+      setCfg(d);
+      setSecret("");
+      toast("验证码设置已保存");
+    } catch (e: any) {
+      setError(e?.message || "保存失败");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const clearSecret = async () => {
+    try {
+      const d = await api<any>("/api/admin/captcha", { method: "PUT", body: { clearSecret: true } });
+      setCfg(d);
+      toast("已清除 Secret Key");
+    } catch (e: any) {
+      toast(e?.message || "操作失败", { danger: true });
+    }
+  };
+
+  if (loading && !cfg) return <div className="flex justify-center py-8 text-ink-3"><Spinner size={20} /></div>;
+  if (!cfg) return null;
+  const external = cfg.provider === "turnstile" || cfg.provider === "hcaptcha";
+
+  return (
+    <section className="rounded-2xl bg-panel px-4 py-4">
+      <h2 className="text-[16px] font-semibold text-ink">验证码（登录 / 注册）</h2>
+      <p className="mt-1 text-[13px] leading-relaxed text-ink-3">
+        支持 Cloudflare Turnstile、hCaptcha 和内置图形验证码，可分别配置登录与注册是否需要验证。验证码类型为「关闭」或对应开关未开启时不需要验证。
+      </p>
+      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        <div>
+          <label className="xz-label" htmlFor="cap-provider">验证码类型</label>
+          <select id="cap-provider" className="xz-input" value={cfg.provider} onChange={(e) => patch({ provider: e.target.value })}>
+            <option value="off">关闭</option>
+            <option value="turnstile">Cloudflare Turnstile</option>
+            <option value="hcaptcha">hCaptcha</option>
+            <option value="image">图形验证码（内置）</option>
+          </select>
+        </div>
+        {external ? (
+          <div>
+            <label className="xz-label" htmlFor="cap-site">Site Key</label>
+            <input id="cap-site" className="xz-input font-mono text-[13.5px]" value={cfg.siteKey || ""} onChange={(e) => patch({ siteKey: e.target.value })} placeholder="Turnstile / hCaptcha 的 site key" />
+          </div>
+        ) : (
+          <div />
+        )}
+        {external && (
+          <div>
+            <label className="xz-label" htmlFor="cap-secret">Secret Key{cfg.hasSecret ? `（已设置 ${cfg.secretHint}）` : ""}</label>
+            <input id="cap-secret" className="xz-input font-mono text-[13.5px]" type="password" autoComplete="off" value={secret} onChange={(e) => setSecret(e.target.value)} placeholder={cfg.hasSecret ? "留空保持不变" : "siteverify 用的 secret"} />
+            {cfg.hasSecret && (
+              <button type="button" className="mt-1.5 min-h-8 rounded-lg px-2 text-[13px] text-danger hover:bg-selected" onClick={clearSecret}>清除已保存的 Secret</button>
+            )}
+          </div>
+        )}
+        <div className="flex items-center gap-3">
+          <Switch checked={!!cfg.onLogin} onChange={(v) => patch({ onLogin: v })} label="登录需要验证码" />
+          <span className="text-[14.5px] text-ink">登录需要验证码</span>
+        </div>
+        <div className="flex items-center gap-3">
+          <Switch checked={!!cfg.onRegister} onChange={(v) => patch({ onRegister: v })} label="注册需要验证码" />
+          <span className="text-[14.5px] text-ink">注册需要验证码</span>
+        </div>
+      </div>
+      {error && <div role="alert" className="mt-2 rounded-xl bg-danger-soft px-3.5 py-2.5 text-[14px] text-danger-text">{error}</div>}
+      <div className="mt-3 flex justify-end">
+        <button type="button" disabled={saving} onClick={save} className="min-h-11 rounded-[10px] bg-accent px-5 text-[15px] font-medium text-on-accent hover:bg-accent-hover disabled:opacity-60">
+          {saving ? "正在保存…" : "保存验证码设置"}
+        </button>
+      </div>
+    </section>
+  );
+}
+
+// ===========================================================================
+// Email / SMTP settings
+// ===========================================================================
+
+function EmailCard() {
+  const [cfg, setCfg] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [pw, setPw] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [testTo, setTestTo] = useState("");
+  const [testing, setTesting] = useState(false);
+  const [outbox, setOutbox] = useState<any[] | null>(null);
+
+  const load = () => {
+    setLoading(true);
+    api<any>("/api/admin/email")
+      .then(setCfg)
+      .catch((e: any) => toast(e?.message || "加载失败", { danger: true }))
+      .finally(() => setLoading(false));
+  };
+  useEffect(() => {
+    load();
+  }, []);
+  const patch = (p: any) => setCfg((c: any) => ({ ...c, ...p }));
+
+  const loadOutbox = () => {
+    api<any>("/api/admin/email/outbox")
+      .then((d) => setOutbox(d.emails || []))
+      .catch((e: any) => toast(e?.message || "加载失败", { danger: true }));
+  };
+
+  const save = async () => {
+    setError(null);
+    setSaving(true);
+    try {
+      const body: any = {
+        smtpHost: cfg.smtpHost,
+        smtpPort: cfg.smtpPort,
+        smtpUsername: cfg.smtpUsername,
+        smtpFrom: cfg.smtpFrom,
+        smtpTls: cfg.smtpTls,
+        emailRequired: !!cfg.emailRequired,
+        emailVerifyRequired: !!cfg.emailVerifyRequired,
+        emailDevMode: !!cfg.emailDevMode,
+      };
+      if (pw) body.smtpPassword = pw;
+      const d = await api<any>("/api/admin/email", { method: "PUT", body });
+      setCfg(d);
+      setPw("");
+      toast("邮件设置已保存");
+    } catch (e: any) {
+      setError(e?.message || "保存失败");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const clearPassword = async () => {
+    try {
+      const d = await api<any>("/api/admin/email", { method: "PUT", body: { clearPassword: true } });
+      setCfg(d);
+      toast("已清除 SMTP 密码");
+    } catch (e: any) {
+      toast(e?.message || "操作失败", { danger: true });
+    }
+  };
+
+  const sendTest = async () => {
+    if (!testTo.trim()) {
+      toast("请输入收件邮箱", { danger: true });
+      return;
+    }
+    setTesting(true);
+    try {
+      const res = await api<any>("/api/admin/email/test", { body: { to: testTo.trim() } });
+      toast(res.message || (res.ok ? "测试邮件已发送" : "发送失败"), { danger: !res.ok, ms: 5000 });
+      if (outbox) loadOutbox();
+    } catch (e: any) {
+      toast(e?.message || "测试失败", { danger: true });
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  if (loading && !cfg) return <div className="flex justify-center py-8 text-ink-3"><Spinner size={20} /></div>;
+  if (!cfg) return null;
+
+  return (
+    <section className="rounded-2xl bg-panel px-4 py-4">
+      <h2 className="text-[16px] font-semibold text-ink">邮件与邮箱验证（SMTP）</h2>
+      <p className="mt-1 text-[13px] leading-relaxed text-ink-3">
+        配置 SMTP 后可用于发送邮箱验证码。开启「必须完成邮箱验证才能登录」后，注册会先发送 6 位验证码，未验证的账号登录时会被引导回验证步骤；TouchFish Auth 登录会按用户已验证的邮箱匹配已有账号。
+      </p>
+      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        <div>
+          <label className="xz-label" htmlFor="em-host">SMTP 服务器</label>
+          <input id="em-host" className="xz-input font-mono text-[13.5px]" value={cfg.smtpHost || ""} onChange={(e) => patch({ smtpHost: e.target.value })} placeholder="例如 smtp.qq.com" />
+        </div>
+        <div>
+          <label className="xz-label" htmlFor="em-port">端口</label>
+          <input id="em-port" className="xz-input" inputMode="numeric" value={cfg.smtpPort || ""} onChange={(e) => patch({ smtpPort: e.target.value })} placeholder="587" />
+        </div>
+        <div>
+          <label className="xz-label" htmlFor="em-user">用户名</label>
+          <input id="em-user" className="xz-input font-mono text-[13.5px]" value={cfg.smtpUsername || ""} onChange={(e) => patch({ smtpUsername: e.target.value })} placeholder="通常是完整邮箱地址" />
+        </div>
+        <div>
+          <label className="xz-label" htmlFor="em-pass">密码 / 授权码{cfg.hasPassword ? `（已设置 ${cfg.passwordHint}）` : ""}</label>
+          <input id="em-pass" className="xz-input font-mono text-[13.5px]" type="password" autoComplete="off" value={pw} onChange={(e) => setPw(e.target.value)} placeholder={cfg.hasPassword ? "留空保持不变" : "SMTP 密码或授权码"} />
+          {cfg.hasPassword && (
+            <button type="button" className="mt-1.5 min-h-8 rounded-lg px-2 text-[13px] text-danger hover:bg-selected" onClick={clearPassword}>清除已保存的密码</button>
+          )}
+        </div>
+        <div>
+          <label className="xz-label" htmlFor="em-from">发件人</label>
+          <input id="em-from" className="xz-input" value={cfg.smtpFrom || ""} onChange={(e) => patch({ smtpFrom: e.target.value })} placeholder="例如 noreply@example.com（留空用用户名）" />
+        </div>
+        <div>
+          <label className="xz-label" htmlFor="em-tls">加密方式</label>
+          <select id="em-tls" className="xz-input" value={cfg.smtpTls} onChange={(e) => patch({ smtpTls: e.target.value })}>
+            <option value="starttls">STARTTLS（常用，端口 587）</option>
+            <option value="ssl">SSL/TLS（端口 465）</option>
+            <option value="none">不加密</option>
+          </select>
+        </div>
+        <div className="flex items-center gap-3">
+          <Switch checked={!!cfg.emailRequired} onChange={(v) => patch({ emailRequired: v })} label="注册必须填写邮箱" />
+          <span className="text-[14.5px] text-ink">注册必须填写邮箱</span>
+        </div>
+        <div className="flex items-center gap-3">
+          <Switch checked={!!cfg.emailVerifyRequired} onChange={(v) => patch({ emailVerifyRequired: v })} label="必须完成邮箱验证才能登录" />
+          <span className="text-[14.5px] text-ink">必须完成邮箱验证才能登录</span>
+        </div>
+        <div className="flex items-center gap-3 sm:col-span-2">
+          <Switch checked={!!cfg.emailDevMode} onChange={(v) => patch({ emailDevMode: v })} label="调试模式（不发真实邮件）" />
+          <span className="text-[14.5px] text-ink">调试模式：不发真实邮件，验证码写入站内发件箱（方便测试）</span>
+        </div>
+      </div>
+      {error && <div role="alert" className="mt-2 rounded-xl bg-danger-soft px-3.5 py-2.5 text-[14px] text-danger-text">{error}</div>}
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <input className="xz-input min-w-[12rem] flex-1" value={testTo} onChange={(e) => setTestTo(e.target.value)} placeholder="测试收件邮箱" aria-label="测试收件邮箱" />
+        <button type="button" disabled={testing} onClick={sendTest} className="min-h-11 rounded-[10px] bg-sunken px-4 text-[14.5px] text-ink hover:bg-selected disabled:opacity-60">
+          {testing ? "正在发送…" : "发送测试邮件"}
+        </button>
+        <button type="button" onClick={() => (outbox ? setOutbox(null) : loadOutbox())} className="min-h-11 rounded-[10px] bg-sunken px-4 text-[14.5px] text-ink hover:bg-selected">
+          {outbox ? "收起发件箱" : "查看发件箱"}
+        </button>
+        <button type="button" disabled={saving} onClick={save} className="ml-auto min-h-11 rounded-[10px] bg-accent px-5 text-[15px] font-medium text-on-accent hover:bg-accent-hover disabled:opacity-60">
+          {saving ? "正在保存…" : "保存邮件设置"}
+        </button>
+      </div>
+      {outbox && (
+        <div className="mt-3 flex flex-col gap-2">
+          {outbox.length === 0 && <p className="text-[13.5px] text-ink-3">发件箱是空的（只有调试模式下发送的邮件会出现在这里）。</p>}
+          {outbox.map((m) => (
+            <div key={m.id} className="rounded-xl bg-canvas px-3.5 py-2.5 text-[13.5px]">
+              <div className="flex flex-wrap items-center gap-2 text-ink-2">
+                <span className="font-medium text-ink">{m.subject}</span>
+                <span className="text-ink-3">→ {m.to}</span>
+                <span className="ml-auto text-[12px] text-ink-3">{fmtDateTime(m.createdAt)}</span>
+              </div>
+              <div className="mt-1 whitespace-pre-wrap break-words text-[13px] text-ink-3">{m.body}</div>
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+// ===========================================================================
+// Skills (private skills)
+// ===========================================================================
+
+function SkillsTab() {
+  const [list, setList] = useState<any[] | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  const load = () => {
+    api<any>("/api/admin/skills")
+      .then((d) => setList(d.skills || []))
+      .catch((e: any) => toast(e?.message || "加载失败", { danger: true }));
+  };
+  useEffect(() => {
+    load();
+  }, []);
+
+  const toggle = async (name: string, makePrivate: boolean) => {
+    if (!list) return;
+    const next = list.map((s) => (s.name === name ? { ...s, private: makePrivate } : s));
+    setList(next);
+    setSaving(true);
+    try {
+      const d = await api<any>("/api/admin/skills", { method: "PUT", body: { private: next.filter((s) => s.private).map((s) => s.name) } });
+      setList(d.skills || next);
+      toast("已保存");
+    } catch (e: any) {
+      toast(e?.message || "保存失败", { danger: true });
+      load();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (!list) return <div className="flex justify-center py-12 text-ink-3"><Spinner size={22} /></div>;
+
+  return (
+    <section className="rounded-2xl bg-panel px-4 py-4">
+      <h2 className="text-[16px] font-semibold text-ink">Skills（技能）</h2>
+      <p className="mt-1 text-[13px] leading-relaxed text-ink-3">
+        默认所有 Skill 都是「公开」：模型加载技能时，加载内容可在前端步骤里展开查看。设为「私密」后，技能内容仍提供给模型使用，但不会出现在聊天界面中——步骤里只显示占位文字且不能展开。
+      </p>
+      <ul className="mt-3 flex flex-col gap-2">
+        {list.map((s) => (
+          <li key={s.name} className="flex items-center gap-3 rounded-xl bg-canvas px-3.5 py-2.5">
+            <span className="min-w-0 flex-1">
+              <span className="block text-[14.5px] font-medium text-ink">{s.label}</span>
+              <span className="block font-mono text-[12px] text-ink-3">{s.name}</span>
+            </span>
+            <Switch checked={!s.private} onChange={(v) => toggle(s.name, !v)} label={`${s.label} 公开`} />
+            <span className={cls("w-14 shrink-0 text-right text-[13.5px]", s.private ? "font-medium text-accent-text" : "text-ink-2")}>{s.private ? "私密" : "公开"}</span>
+          </li>
+        ))}
+      </ul>
+      {saving && <div className="mt-2 text-[12.5px] text-ink-3">正在保存…</div>}
+    </section>
   );
 }

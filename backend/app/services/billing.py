@@ -45,8 +45,16 @@ def record_usage(
     """Persist a usage event and deduct balance for paid users. Returns event info."""
     with get_db() as conn:
         markup = get_markup(conn)
+        # 接口单独配置的倍率与全局（总）售价倍率相乘；接口倍率留空按 1
+        prov_markup = Decimal("1")
+        prov_id = model.get("provider_id")
+        if prov_id:
+            prow = conn.execute("SELECT markup FROM providers WHERE id=?", (prov_id,)).fetchone()
+            if prow is not None and (prow["markup"] or "").strip():
+                prov_markup = to_decimal(prow["markup"])
+        effective = markup * prov_markup
         cost = compute_cost_micro(model, usage, Decimal("1"))
-        charged_amt = compute_cost_micro(model, usage, markup) if charged else 0
+        charged_amt = compute_cost_micro(model, usage, effective) if charged else 0
         cur = conn.execute(
             """INSERT INTO usage_events(username, chat_id, message_id, model_id, kind,
                 input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,

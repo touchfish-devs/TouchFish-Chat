@@ -65,6 +65,17 @@ def _anthropic_url(base: str) -> str:
     return base + "/v1/messages"
 
 
+def _responses_url(base: str) -> str:
+    base = (base or "").strip().rstrip("/")
+    if not base:
+        raise ProviderError("接口未配置 Base URL", retryable=False)
+    if base.endswith("/responses"):
+        return base
+    if re.search(r"/v\d+(alpha|beta)?$", base):
+        return base + "/responses"
+    return base + "/v1/responses"
+
+
 def _host_of(url: str) -> str:
     try:
         from urllib.parse import urlparse
@@ -628,6 +639,210 @@ class _AnthropicRetry(Exception):
     pass
 
 
+class OpenAIResponsesAdapter(BaseAdapter):
+    """OpenAI Responses API (/v1/responses) 适配器。
+
+    使用 input items 数组与扁平 function 工具定义；流式事件为 response.* 事件。
+    """
+
+    RESPONSES_EFFORT = {"low": "low", "medium": "medium", "high": "high", "xhigh": "high", "max": "high"}
+
+    def __init__(self, provider: dict, model: dict):
+        super().__init__(provider, model)
+        self.instructions = ""
+        self.input_items: list[dict] = []
+
+    def system(self, text: str) -> None:
+        self.instructions = text
+
+    def add_user(self, text: str, images: Optional[list[dict]] = None) -> None:
+        images = images or []
+        content: list[dict] = []
+        if text or not images:
+            content.append({"type": "input_text", "text": text or "（空消息）"})
+        for img in images:
+            content.append({
+                "type": "input_image",
+                "image_url": f"data:{img['media_type']};base64,{img['data']}",
+            })
+        self.input_items.append({"role": "user", "content": content})
+
+    def add_assistant(self, text: str, tool_calls: list[dict], reasoning: str = "") -> None:
+        if text:
+            self.input_items.append({"role": "assistant", "content": [{"type": "output_text", "text": text}]})
+        elif not tool_calls:
+            self.input_items.append({"role": "assistant", "content": [{"type": "output_text", "text": "……"}]})
+        for tc in tool_calls:
+            self.input_items.append({
+                "type": "function_call",
+                "call_id": tc.get("id") or ("call_" + secrets.token_hex(6)),
+                "name": tc.get("name") or "",
+                "arguments": tc.get("arguments") or "{}",
+            })
+
+    def add_tool_results(self, results: list[dict]) -> None:
+        for r in results:
+            self.input_items.append({
+                "type": "function_call_output",
+                "call_id": r.get("tool_call_id") or "",
+                "output": r.get("output") or "",
+            })
+
+    async def stream(self, tools: list[dict], effort: str) -> AsyncIterator[dict]:
+        url = _responses_url(self.provider.get("base_url") or "")
+        headers = {
+            "Authorization": f"Bearer {self.provider.get('api_key') or ''}",
+            "Content-Type": "application/json",
+            "Accept": "text/event-stream",
+        }
+        tool_defs = [
+            {
+                "type": "function",
+                "name": t["name"],
+                "description": t.get("description") or "",
+                "parameters": t.get("parameters") or {"type": "object", "properties": {}},
+            }
+            for t in tools
+        ]
+        body: dict[str, Any] = {
+            "model": self.model.get("upstream_name") or self.model["id"],
+            "input": self.input_items,
+            "stream": True,
+        }
+        if self.instructions:
+            body["instructions"] = self.instructions
+        if tool_defs:
+            body["tools"] = tool_defs
+            body["tool_choice"] = "auto"
+        can_reason = bool(self.model.get("supports_reasoning")) and bool(effort) and effort != "off"
+        if can_reason:
+            body["reasoning"] = {"effort": self.RESPONSES_EFFORT.get(effort, "medium")}
+
+        variants: list[dict] = [dict(body)]
+        if can_reason:
+            variants.append({k: v for k, v in body.items() if k != "reasoning"})
+        last_error = "模型接口调用失败"
+        for b in variants:
+            try:
+                async for ev in self._stream_once(url, headers, b):
+                    yield ev
+                return
+            except _RetryVariant as rv:
+                last_error = str(rv)
+                continue
+            except ProviderError:
+                raise
+        raise ProviderError(last_error)
+
+    async def _stream_once(self, url: str, headers: dict, body: dict) -> AsyncIterator[dict]:
+        usage_in = usage_out = cache_read = 0
+        text_accum: list[str] = []
+        reasoning_accum: list[str] = []
+        calls: dict[int, dict] = {}
+        finish_reason = "stop"
+        async with httpx.AsyncClient(timeout=httpx.Timeout(connect=20.0, read=600.0, write=60.0, pool=30.0)) as client:
+            async with client.stream("POST", url, headers=headers, json=body) as resp:
+                if resp.status_code >= 400:
+                    raw = (await resp.aread()).decode("utf-8", "replace")[:600]
+                    msg = raw
+                    try:
+                        j = json.loads(raw)
+                        err = j.get("error")
+                        if isinstance(err, dict):
+                            msg = err.get("message") or raw
+                        elif isinstance(err, str):
+                            msg = err
+                        elif j.get("message"):
+                            msg = j["message"]
+                    except Exception:
+                        pass
+                    if resp.status_code in (400, 422) and idx_is_retryable(body, msg):
+                        raise _RetryVariant(f"HTTP {resp.status_code}: {msg}")
+                    raise ProviderError(f"接口返回 {resp.status_code}：{msg[:300]}")
+                async for line in resp.aiter_lines():
+                    line = line.strip()
+                    if not line or line.startswith(":") or not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if not data or data == "[DONE]":
+                        continue
+                    try:
+                        ev = json.loads(data)
+                    except Exception:
+                        continue
+                    if not isinstance(ev, dict):
+                        continue
+                    etype = str(ev.get("type") or "")
+                    if etype in ("error", "response.failed"):
+                        err = ev.get("error") or (ev.get("response") or {}).get("error") or {}
+                        if isinstance(err, dict):
+                            emsg = err.get("message") or json.dumps(err, ensure_ascii=False)[:200]
+                        else:
+                            emsg = str(err or data[:200])
+                        # 可选字段（如 reasoning）不被支持时也能降级重试
+                        if idx_is_retryable(body, emsg):
+                            raise _RetryVariant(f"接口错误：{emsg}")
+                        raise ProviderError(f"接口错误：{emsg}")
+                    if etype == "response.output_text.delta":
+                        t = ev.get("delta")
+                        if isinstance(t, str) and t:
+                            text_accum.append(t)
+                            yield {"type": "text", "text": t}
+                    elif etype in ("response.reasoning_summary_text.delta", "response.reasoning_text.delta"):
+                        t = ev.get("delta")
+                        if isinstance(t, str) and t:
+                            reasoning_accum.append(t)
+                            yield {"type": "reasoning", "text": t}
+                    elif etype == "response.output_item.added":
+                        item = ev.get("item") or {}
+                        if item.get("type") == "function_call":
+                            oi = int(ev.get("output_index") or 0)
+                            calls[oi] = {
+                                "id": item.get("call_id") or item.get("id") or ("call_" + secrets.token_hex(6)),
+                                "name": item.get("name") or "",
+                                "arguments": item.get("arguments") or "",
+                            }
+                    elif etype == "response.function_call_arguments.delta":
+                        oi = int(ev.get("output_index") or 0)
+                        slot = calls.get(oi)
+                        if slot is not None:
+                            slot["arguments"] += ev.get("delta") or ""
+                    elif etype == "response.output_item.done":
+                        item = ev.get("item") or {}
+                        if item.get("type") == "function_call":
+                            oi = int(ev.get("output_index") or 0)
+                            calls[oi] = {
+                                "id": item.get("call_id") or item.get("id") or ("call_" + secrets.token_hex(6)),
+                                "name": item.get("name") or "",
+                                "arguments": item.get("arguments") or "",
+                            }
+                    elif etype == "response.completed":
+                        r = ev.get("response") or {}
+                        u = r.get("usage") or {}
+                        usage_in = int(u.get("input_tokens") or 0)
+                        usage_out = int(u.get("output_tokens") or 0)
+                        det = u.get("input_tokens_details") or {}
+                        if isinstance(det, dict):
+                            cache_read = int(det.get("cached_tokens") or 0)
+                        if r.get("status") == "incomplete":
+                            reason = (r.get("incomplete_details") or {}).get("reason") or ""
+                            if reason == "max_output_tokens":
+                                finish_reason = "length"
+        for oi in sorted(calls):
+            slot = calls[oi]
+            if not slot.get("name"):
+                continue
+            yield {"type": "tool_call", "id": slot["id"], "name": slot["name"], "arguments": slot["arguments"] or "{}"}
+        if not usage_in:
+            prompt_chars = sum(len(json.dumps(m, ensure_ascii=False)) for m in self.input_items)
+            usage_in = max(1, prompt_chars // 3)
+        if not usage_out:
+            usage_out = max(1, sum(len(t) for t in text_accum + reasoning_accum) // 2)
+        yield {"type": "usage", "usage": normalize_usage(input_total=usage_in, output=usage_out, cache_read=cache_read)}
+        reason = "tool_calls" if calls else ("length" if finish_reason == "length" else "stop")
+        yield {"type": "finish", "reason": reason}
+
+
 class MockAdapter(BaseAdapter):
     """Built-in offline demo model: streams scripted markdown, exercises real tool calls."""
 
@@ -873,4 +1088,6 @@ def create_adapter(provider: dict, model: dict) -> BaseAdapter:
         return MockAdapter(provider, model)
     if ptype == "anthropic":
         return AnthropicAdapter(provider, model)
+    if ptype in ("openai_responses", "responses", "openai-responses"):
+        return OpenAIResponsesAdapter(provider, model)
     return OpenAIAdapter(provider, model)

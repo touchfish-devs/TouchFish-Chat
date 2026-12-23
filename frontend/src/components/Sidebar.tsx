@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import { chatPath, navigate, useRoute } from "../lib/router";
 import { cls, fmtMoney } from "../lib/format";
-import { toggleTheme, currentTheme } from "../lib/theme";
+import { toggleTheme, useThemeValue } from "../lib/theme";
 import { toast, useApp } from "../store";
 import type { Chat, Group } from "../types";
 import { Logo } from "./Logo";
@@ -27,6 +27,7 @@ export function SidebarNav({ inDrawer, onCloseDrawer }: { inDrawer?: boolean; on
   const removeChatLocal = useApp((s) => s.removeChatLocal);
   const brandName = useApp((s) => s.site?.brandName || "TF AI");
   const route = useRoute();
+  const theme = useThemeValue();
 
   const [query, setQuery] = useState("");
   const [searchHits, setSearchHits] = useState<Chat[] | null>(null);
@@ -270,12 +271,12 @@ export function SidebarNav({ inDrawer, onCloseDrawer }: { inDrawer?: boolean; on
           </button>
           <button
             type="button"
-            aria-label={currentTheme() === "dark" ? "换成亮色" : "换成暗色"}
-            title={currentTheme() === "dark" ? "换成亮色" : "换成暗色"}
+            aria-label={theme === "dark" ? "换成亮色" : "换成暗色"}
+            title={theme === "dark" ? "换成亮色" : "换成暗色"}
             className="flex size-9 items-center justify-center rounded-lg text-ink-2 hover:bg-sunken hover:text-ink"
             onClick={(e) => toggleTheme(e)}
           >
-            {currentTheme() === "dark" ? <IconSun size={18} /> : <IconMoon size={18} />}
+            {theme === "dark" ? <IconSun size={18} /> : <IconMoon size={18} />}
           </button>
           <button
             type="button"

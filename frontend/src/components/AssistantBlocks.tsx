@@ -4,21 +4,11 @@ import { fileUrl } from "../api/client";
 import { parseSmilesRoute, type BlockNode } from "../lib/blocks";
 import { renderMarkdown, renderMarkdownInline } from "../lib/markdown";
 import { cls } from "../lib/format";
-import { currentTheme } from "../lib/theme";
+import { useThemeValue } from "../lib/theme";
 import { useLightbox } from "./ui";
 import { IconChevronRight, IconCode, IconDownload, IconFullscreen, IconMinimize } from "./icons";
 
 const SD: any = (SmilesDrawerPkg as any).default || SmilesDrawerPkg;
-
-export function useThemeValue(): string {
-  const [theme, setTheme] = useState(currentTheme());
-  useEffect(() => {
-    const on = () => setTheme(currentTheme());
-    window.addEventListener("xz:theme", on);
-    return () => window.removeEventListener("xz:theme", on);
-  }, []);
-  return theme;
-}
 
 // ---------------- Markdown HTML with delegated handlers ----------------
 
@@ -74,7 +64,7 @@ export function MarkdownHtml({
 
 // ---------------- VizFrame ----------------
 
-function buildVizSrcDoc(code: string): string {
+function buildVizSrcDoc(code: string, theme: string): string {
   const origin = window.location.origin;
   const cs = getComputedStyle(document.documentElement);
   const colorVars = [
@@ -84,11 +74,13 @@ function buildVizSrcDoc(code: string): string {
   const colors: Record<string, string> = {};
   for (const k of colorVars) colors[k] = cs.getPropertyValue(k).trim();
   const colorJson = JSON.stringify(colors);
-  return `<!doctype html><html><head><meta charset="utf-8">
+  const canvas = colors["--canvas"] || (theme === "dark" ? "#161618" : "#ffffff");
+  return `<!doctype html><html data-theme="${theme === "dark" ? "dark" : "light"}"><head><meta charset="utf-8">
 <link rel="stylesheet" href="${origin}/vendor/katex/katex.min.css">
 <style>
 *{box-sizing:border-box}
-html,body{margin:0;padding:0;background:transparent}
+html{color-scheme:${theme === "dark" ? "dark" : "light"}}
+html,body{margin:0;padding:0;background:${canvas}}
 body{padding:12px;font:14px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;color:${colors["--foreground"] || "#18181b"}}
 button{cursor:pointer;font:inherit;padding:6px 12px;border-radius:8px;border:1px solid ${colors["--line"] || "#ddd"};background:${colors["--viz-1"] || "#2563eb"};color:#fff}
 button.secondary{background:transparent;color:inherit}
@@ -142,6 +134,26 @@ ${code}
   document.querySelectorAll('[data-tooltip]').forEach(function (el) {
     el.title = el.getAttribute('data-tooltip') || '';
   });
+  // report content height so the outer frame can grow/shrink to fit (no inner scrollbar)
+  function __vizSyncHeight() {
+    try {
+      var b = document.body, d = document.documentElement;
+      if (!b) return;
+      var h = Math.ceil(Math.max(b.scrollHeight, b.offsetHeight, d.scrollHeight));
+      parent.postMessage({ type: 'xz-viz-height', height: h }, '*');
+    } catch (e) {}
+  }
+  window.addEventListener('load', __vizSyncHeight);
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', __vizSyncHeight); else __vizSyncHeight();
+  window.addEventListener('resize', __vizSyncHeight);
+  if (window.ResizeObserver) {
+    try {
+      var __vizRo = new ResizeObserver(function () { __vizSyncHeight(); });
+      __vizRo.observe(document.body);
+      __vizRo.observe(document.documentElement);
+    } catch (e) {}
+  }
+  [100, 300, 700, 1500].forEach(function (ms) { setTimeout(__vizSyncHeight, ms); });
 })();
 </script>
 </body></html>`;
@@ -152,7 +164,21 @@ export function VizFrame({ title, code }: { title: string; code: string }) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const [height, setHeight] = useState(430);
   const [maxed, setMaxed] = useState(false);
-  const srcDoc = useMemo(() => buildVizSrcDoc(code), [code]);
+  const theme = useThemeValue();
+  const srcDoc = useMemo(() => buildVizSrcDoc(code, theme), [code, theme]);
+
+  useEffect(() => {
+    const onMsg = (e: MessageEvent) => {
+      if (!frameRef.current || e.source !== frameRef.current.contentWindow) return;
+      const data = e.data;
+      if (data && data.type === "xz-viz-height") {
+        const h = Number(data.height);
+        if (isFinite(h) && h > 0) setHeight(Math.max(120, Math.min(4000, Math.round(h))));
+      }
+    };
+    window.addEventListener("message", onMsg);
+    return () => window.removeEventListener("message", onMsg);
+  }, []);
 
   useEffect(() => {
     const onFs = () => {
@@ -193,7 +219,7 @@ export function VizFrame({ title, code }: { title: string; code: string }) {
         title={title || "交互演示"}
         sandbox="allow-scripts allow-forms allow-popups allow-modals allow-downloads"
         srcDoc={srcDoc}
-        style={{ height }}
+        style={{ height, background: "var(--canvas)" }}
       />
     </div>
   );

@@ -20,12 +20,17 @@ async def api_error_handler(request: Request, exc: ApiError):
 
 
 def user_public(row) -> dict:
+    keys = row.keys()
+    email = row["email"] if "email" in keys else ""
+    email_verified = row["email_verified"] if "email_verified" in keys else 0
     return {
         "username": row["username"],
         "displayName": row["display_name"],
         "role": row["role"],
         "balance": row["balance"],
         "phone": None,
+        "email": email or "",
+        "emailVerified": bool(email_verified),
         "createdAt": row["created_at"],
         "guideRead": row["guide_read"],
     }

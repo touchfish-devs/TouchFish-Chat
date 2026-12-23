@@ -125,6 +125,8 @@ async def tf_auth_callback(request: Request, code: str = "", state: str = "", er
         return _err_redirect("userinfo_failed")
     username_claim = str(info.get("preferred_username") or "").strip()
     name_claim = str(info.get("name") or "").strip()
+    email = str(info.get("email") or "").strip().lower()
+    email_verified = bool(info.get("email_verified")) and bool(email)
 
     with get_db() as conn:
         link = conn.execute("SELECT * FROM tf_auth_links WHERE sub=?", (sub,)).fetchone()
@@ -134,6 +136,13 @@ async def tf_auth_callback(request: Request, code: str = "", state: str = "", er
             if not target:
                 conn.execute("DELETE FROM tf_auth_links WHERE sub=?", (sub,))
                 link = None
+        if target is None and email_verified:
+            # 按 TouchFish 已验证的邮箱匹配本站已有账号（同时绑定 sub）
+            matched = conn.execute("SELECT * FROM users WHERE LOWER(email)=? AND email<>''", (email,)).fetchone()
+            if matched is not None:
+                target = matched
+                conn.execute("DELETE FROM tf_auth_links WHERE sub=?", (sub,))
+                conn.execute("INSERT INTO tf_auth_links(sub, username, created_at) VALUES(?,?,?)", (sub, target["username"], now_ms()))
         if target is None:
             if link is None:
                 if not cfg["allow_register"]:
@@ -152,9 +161,13 @@ async def tf_auth_callback(request: Request, code: str = "", state: str = "", er
                 display = (name_claim or username_claim or username).strip()[:32] or username
                 balance = int(get_setting(conn, "register_gift", "0") or 0)
                 ts = now_ms()
+                email_to_store = email if email_verified else ""
                 conn.execute(
-                    "INSERT INTO users(username, password_hash, display_name, role, balance, created_at) VALUES(?,?,?,?,?,?)",
-                    (username, hash_password(secrets.token_urlsafe(24)), display, "student", balance, ts),
+                    "INSERT INTO users(username, password_hash, display_name, role, balance, email, email_verified, created_at) VALUES(?,?,?,?,?,?,?,?)",
+                    (
+                        username, hash_password(secrets.token_urlsafe(24)), display, "student", balance,
+                        email_to_store, 1 if email_to_store else 0, ts,
+                    ),
                 )
                 if balance:
                     conn.execute(
@@ -163,6 +176,19 @@ async def tf_auth_callback(request: Request, code: str = "", state: str = "", er
                     )
                 conn.execute("INSERT INTO tf_auth_links(sub, username, created_at) VALUES(?,?,?)", (sub, username, ts))
                 target = conn.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
+        elif email_verified and target is not None:
+            # 已有账号：用 TouchFish 已验证邮箱补全 / 标记邮箱（不覆盖其他账号已占用的邮箱）
+            cur_email = (target["email"] or "").strip().lower()
+            if cur_email == email and not target["email_verified"]:
+                conn.execute("UPDATE users SET email_verified=1 WHERE username=?", (target["username"],))
+                target = conn.execute("SELECT * FROM users WHERE username=?", (target["username"],)).fetchone()
+            elif not cur_email:
+                taken = conn.execute(
+                    "SELECT 1 FROM users WHERE LOWER(email)=? AND email<>'' AND username<>?", (email, target["username"])
+                ).fetchone()
+                if not taken:
+                    conn.execute("UPDATE users SET email=?, email_verified=1 WHERE username=?", (email, target["username"]))
+                    target = conn.execute("SELECT * FROM users WHERE username=?", (target["username"],)).fetchone()
         if target is None:
             return _err_redirect("token_failed")
         if target["disabled"]:

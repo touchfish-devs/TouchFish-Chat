@@ -5,6 +5,8 @@ export interface User {
   balance: number;
   createdAt: number;
   guideRead: number;
+  email?: string;
+  emailVerified?: boolean;
 }
 
 export interface ModelInfo {

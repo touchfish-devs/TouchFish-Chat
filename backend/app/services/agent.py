@@ -9,6 +9,7 @@ from .. import workspace as ws
 from ..db import get_db, get_setting, json_loads, now_ms
 from ..tools import all_schemas, execute_async, label_for
 from ..tools.context import ToolContext
+from ..tools.skills_tools import is_private_tool_call
 from . import billing, chats_service as cs, providers
 from .prompts import build_system_prompt
 
@@ -407,15 +408,19 @@ async def run_turn(
             for co, (output, is_error) in zip(call_objs, results):
                 if not isinstance(output, str):
                     output = json.dumps(output, ensure_ascii=False)
-                co["part"]["output"] = output
+                # 私密技能：完整内容只给模型，前端步骤里只显示占位文字、不能展开查看
+                public_output = output
+                if is_private_tool_call(co["name"], co["args"]):
+                    public_output = "（私密技能：内容不对外展示）"
+                co["part"]["output"] = public_output
                 co["part"]["state"] = "output-error" if is_error else "output-available"
                 co["part"]["finishedAt"] = now_ms()
                 if is_error:
-                    co["part"]["errorText"] = output[:500]
+                    co["part"]["errorText"] = public_output[:500]
                 await safe_emit({
                     "type": "tool-result", "toolCallId": co["id"], "toolName": co["name"],
-                    "output": output, "state": co["part"]["state"], "label": co["label"],
-                    "errorText": output[:500] if is_error else None,
+                    "output": public_output, "state": co["part"]["state"], "label": co["label"],
+                    "errorText": public_output[:500] if is_error else None,
                 })
                 wire_results.append({
                     "tool_call_id": co["id"], "name": co["name"],
@@ -425,7 +430,7 @@ async def run_turn(
 
         # title from first user message (unless the model already named the chat)
         if not chat.get("title") and not title_updates["title"]:
-            title_updates["title"] = _gen_title(cs.parts_plain_text(user_message_row.get("parts") or []))
+            title_updates["title"] = _gen_title(cs.title_text(user_message_row.get("parts") or []))
         finalize()
         with get_db() as conn:
             chat_row = conn.execute("SELECT title FROM chats WHERE id=?", (chat_id,)).fetchone()

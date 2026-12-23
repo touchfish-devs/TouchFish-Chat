@@ -2,12 +2,33 @@
 from pathlib import Path
 
 from .. import config
+from ..db import get_db, get_setting, json_loads
 from .context import ToolContext, ToolError, register
 
 SKILL_NAMES = [
     "math-explanation", "physics-explanation", "chemistry-explanation", "biology-explanation",
     "distill-lesson", "exam-distill", "compact-print", "visualize","oi-talk",
 ]
+
+
+def private_skill_names() -> set[str]:
+    try:
+        with get_db() as conn:
+            raw = get_setting(conn, "private_skills", "[]")
+        data = json_loads(raw, [])
+        if isinstance(data, list):
+            return {str(x) for x in data if str(x) in SKILL_NAMES}
+    except Exception:
+        pass
+    return set()
+
+
+def is_private_tool_call(tool_name: str, args: dict | None) -> bool:
+    """私密技能的 activate_skill / read_skill_resource 结果：模型可见，前端不展示内容。"""
+    if tool_name not in ("activate_skill", "read_skill_resource"):
+        return False
+    sname = str((args or {}).get("name") or "")
+    return bool(sname) and sname in private_skill_names()
 SKILL_LABELS = {
     "math-explanation": "数学讲解", "physics-explanation": "物理讲解", "chemistry-explanation": "化学讲解",
     "biology-explanation": "生物讲解", "distill-lesson": "整理课堂笔记", "exam-distill": "整卷精讲",

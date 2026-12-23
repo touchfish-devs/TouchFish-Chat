@@ -276,6 +276,15 @@ check(
     str(_turns)[:300],
 )
 
+print("== title_text ==")
+check(
+    "title skips intent marker",
+    cs.title_text([{"type": "text", "text": "[[intent:解题]]"}, {"type": "text", "text": "帮我看看这道二次函数题"}]) == "帮我看看这道二次函数题",
+    repr(cs.title_text([{"type": "text", "text": "[[intent:解题]]"}, {"type": "text", "text": "帮我看看这道二次函数题"}])),
+)
+check("title empty when only markers", cs.title_text([{"type": "text", "text": "[[intent:解题]]"}]) == "")
+check("title falls back to filename", cs.title_text([{"type": "text", "text": "[[steer]]"}, {"type": "file", "filename": "作业.png"}]) == "作业.png")
+
 print("== adapters ==")
 
 RECORDED = []
@@ -306,6 +315,33 @@ class MockHandler(BaseHTTPRequestHandler):
             self.send_header("content-length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
+            return
+        if self.path.endswith("/responses"):
+            if body.get("model") == "strict-resp" and "reasoning" in body:
+                data = json.dumps({"error": {"message": "Unrecognized request argument supplied: reasoning"}}).encode()
+                self.send_response(400)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+            self.end_headers()
+
+            def rev(name, payload):
+                payload = {"type": name, **payload}
+                self.wfile.write(("event: " + name + "\ndata: " + json.dumps(payload, ensure_ascii=False) + "\n\n").encode("utf-8"))
+
+            rev("response.created", {"response": {"id": "resp_1", "status": "in_progress"}})
+            rev("response.reasoning_summary_text.delta", {"delta": "想一想"})
+            rev("response.output_text.delta", {"delta": "你好"})
+            rev("response.output_text.delta", {"delta": "世界"})
+            rev("response.output_item.added", {"output_index": 1, "item": {"type": "function_call", "call_id": "call_r1", "name": "foo", "arguments": ""}})
+            rev("response.function_call_arguments.delta", {"output_index": 1, "delta": '{"a":'})
+            rev("response.function_call_arguments.delta", {"output_index": 1, "delta": "1}"})
+            rev("response.output_item.done", {"output_index": 1, "item": {"type": "function_call", "call_id": "call_r1", "name": "foo", "arguments": '{"a":1}'}})
+            rev("response.completed", {"response": {"status": "completed", "usage": {"input_tokens": 1000, "output_tokens": 25, "input_tokens_details": {"cached_tokens": 400}}}})
             return
         if self.path.endswith("/chat/completions"):
             if body.get("model") == "no-title-model" and body.get("title"):
@@ -535,8 +571,66 @@ async def test_anthropic_thinking_off():
     check("anthropic effort off omits thinking", "thinking" not in sent and sent.get("temperature") == 0.7, str(sent)[:300])
 
 
+async def test_openai_responses():
+    provider = {"id": "pr", "type": "openai_responses", "base_url": "http://127.0.0.1:18901/v1", "api_key": "sk-r"}
+    model = {"id": "mresp", "upstream_name": "gpt-resp", "supports_reasoning": True}
+    ad = providers.create_adapter(provider, model)
+    check("responses adapter selected", isinstance(ad, providers.OpenAIResponsesAdapter), type(ad).__name__)
+    ad.system("sys prompt")
+    ad.add_user("hi", [{"media_type": "image/png", "data": "AAAA"}])
+    ad.add_assistant("前文", [{"id": "call_prev", "name": "foo", "arguments": '{"a":0}'}])
+    ad.add_tool_results([{"tool_call_id": "call_prev", "output": "ok"}])
+    evs = []
+    async for ev in ad.stream([{"name": "foo", "description": "d", "parameters": {"type": "object"}}], "high"):
+        evs.append(ev)
+    path, sent = RECORDED[-1]
+    check("responses url", path == "/v1/responses", path)
+    check(
+        "responses body instructions+reasoning+stream",
+        sent.get("instructions") == "sys prompt" and sent.get("reasoning") == {"effort": "high"} and sent.get("stream") is True,
+        str(sent)[:300],
+    )
+    tools_sent = sent.get("tools") or []
+    check(
+        "responses flat function tools",
+        len(tools_sent) == 1 and tools_sent[0].get("type") == "function" and tools_sent[0].get("name") == "foo" and "function" not in tools_sent[0],
+        str(tools_sent)[:200],
+    )
+    inp = sent.get("input") or []
+    img = any(c.get("type") == "input_image" for it in inp if isinstance(it, dict) and it.get("role") == "user" for c in (it.get("content") or []))
+    fc = any(isinstance(it, dict) and it.get("type") == "function_call" and it.get("call_id") == "call_prev" for it in inp)
+    fco = any(isinstance(it, dict) and it.get("type") == "function_call_output" and it.get("call_id") == "call_prev" and it.get("output") == "ok" for it in inp)
+    check("responses input items", img and fc and fco, str(inp)[:400])
+    check("responses text", "".join(e["text"] for e in evs if e["type"] == "text") == "你好世界", str(evs)[:200])
+    check("responses reasoning", any(e["type"] == "reasoning" and e["text"] == "想一想" for e in evs), str(evs)[:200])
+    tc = [e for e in evs if e["type"] == "tool_call"]
+    check("responses tool_call", len(tc) == 1 and tc[0]["id"] == "call_r1" and tc[0]["name"] == "foo" and json.loads(tc[0]["arguments"]) == {"a": 1}, str(tc))
+    u = [e for e in evs if e["type"] == "usage"][0]["usage"]
+    check("responses usage", u["input_tokens"] == 1000 and u["output_tokens"] == 25 and u["cache_read_tokens"] == 400 and u["cache_miss_tokens"] == 600, str(u))
+    fin = [e for e in evs if e["type"] == "finish"][0]
+    check("responses finish", fin["reason"] == "tool_calls", fin)
+    check(
+        "responses url normalization",
+        providers._responses_url("http://h/v1") == "http://h/v1/responses"
+        and providers._responses_url("http://h") == "http://h/v1/responses"
+        and providers._responses_url("http://h/v1/responses") == "http://h/v1/responses",
+        "urls",
+    )
+
+    # fallback drops reasoning when rejected
+    m2 = {"id": "mresp2", "upstream_name": "strict-resp", "supports_reasoning": True}
+    ad2 = providers.OpenAIResponsesAdapter(provider, m2)
+    ad2.system("s")
+    ad2.add_user("hi")
+    evs2 = []
+    async for ev in ad2.stream([], "high"):
+        evs2.append(ev)
+    _, sent2 = RECORDED[-1]
+    check("responses fallback without reasoning", any(e["type"] == "text" for e in evs2) and "reasoning" not in sent2, str(sent2)[:200])
+
+
 print("== deepseek search/fetch tools ==")
-from app.db import get_db, set_setting
+from app.db import get_db, now_ms, set_setting
 
 with get_db() as conn:
     set_setting(conn, "deepseek_search_api_key", "sk-ds-test")
@@ -550,6 +644,102 @@ with get_db() as conn:
     set_setting(conn, "deepseek_search_api_key", "")
     set_setting(conn, "deepseek_search_base_url", "https://api.deepseek.com")
 
+print("== private skills ==")
+from app.security import hash_password
+from app.tools import skills_tools as sk_tools
+
+with get_db() as conn:
+    set_setting(conn, "private_skills", json.dumps(["math-explanation"]))
+check(
+    "private skill helper",
+    sk_tools.is_private_tool_call("activate_skill", {"name": "math-explanation"})
+    and sk_tools.is_private_tool_call("read_skill_resource", {"name": "math-explanation", "path": "modeling.md"})
+    and not sk_tools.is_private_tool_call("activate_skill", {"name": "oi-talk"})
+    and not sk_tools.is_private_tool_call("render_figure", {"name": "math-explanation"}),
+    "private helper checks",
+)
+
+
+class _FakeSkillAdapter(providers.BaseAdapter):
+    def __init__(self, provider, model):
+        super().__init__(provider, model)
+        self.step = 0
+        self.tool_outputs = []
+
+    def system(self, text):
+        pass
+
+    def add_user(self, text, images=None):
+        pass
+
+    def add_assistant(self, text, tool_calls, reasoning=""):
+        pass
+
+    def add_tool_results(self, results):
+        self.tool_outputs.extend(r.get("output") or "" for r in results)
+
+    async def stream(self, tools, effort):
+        self.step += 1
+        if self.step == 1:
+            yield {"type": "tool_call", "id": "call_sk1", "name": "activate_skill", "arguments": json.dumps({"name": "math-explanation"})}
+            yield {"type": "usage", "usage": providers.normalize_usage(input_total=100, output=20)}
+            yield {"type": "finish", "reason": "tool_calls"}
+        else:
+            yield {"type": "text", "text": "好的，已按私密技能处理。"}
+            yield {"type": "usage", "usage": providers.normalize_usage(input_total=100, output=20)}
+            yield {"type": "finish", "reason": "stop"}
+
+
+async def test_private_skill_turn():
+    with get_db() as conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO users(username, password_hash, display_name, role, balance, email, email_verified, created_at) VALUES(?,?,?,?,?,?,?,?)",
+            ("priv_tester", hash_password("password123"), "私密测试", "student", 5_000_000, "", 0, now_ms()),
+        )
+        user_row = dict(conn.execute("SELECT * FROM users WHERE username='priv_tester'").fetchone())
+        model_row = dict(conn.execute("SELECT * FROM models WHERE id='demo'").fetchone())
+        provider_row = dict(conn.execute("SELECT * FROM providers WHERE id=?", (model_row["provider_id"],)).fetchone())
+    chat = cs.create_chat("priv_tester", mode="general")
+    with get_db() as conn:
+        umsg = cs.insert_message(conn, chat["id"], "priv_tester", "user", [{"type": "text", "text": "请讲讲这道题"}], {}, None)
+    fake = _FakeSkillAdapter(provider_row, model_row)
+    orig_create = providers.create_adapter
+    providers.create_adapter = lambda p, m: fake
+    events = []
+
+    async def emit(ev):
+        events.append(ev)
+
+    try:
+        await agent_mod.run_turn(
+            user_row=user_row, chat=chat, user_message_row=umsg, assistant_id="m_priv_assist",
+            model_row=model_row, provider_row=provider_row, effort="off", emit=emit, web_search=False,
+        )
+    finally:
+        providers.create_adapter = orig_create
+    tr = [e for e in events if e.get("type") == "tool-result"]
+    check(
+        "private skill tool-result redacted",
+        len(tr) == 1 and tr[0]["toolName"] == "activate_skill" and tr[0]["output"] == "（私密技能：内容不对外展示）",
+        str(tr)[:300],
+    )
+    check(
+        "private skill model still receives content",
+        bool(fake.tool_outputs) and "# 技能：数学讲解" in fake.tool_outputs[0],
+        (fake.tool_outputs[0] if fake.tool_outputs else "")[:80],
+    )
+    with get_db() as conn:
+        arow = conn.execute("SELECT parts FROM messages WHERE id='m_priv_assist'").fetchone()
+        set_setting(conn, "private_skills", "[]")
+    saved_parts = json.loads(arow["parts"]) if arow else []
+    tparts = [p for p in saved_parts if p.get("type") == "tool"]
+    check(
+        "private skill saved part redacted",
+        len(tparts) == 1 and tparts[0]["output"] == "（私密技能：内容不对外展示）",
+        str(tparts)[:200],
+    )
+
+
 print("== tool names ==")
 import re as _re
 
@@ -561,9 +751,11 @@ check(
 )
 
 asyncio.run(test_openai())
+asyncio.run(test_openai_responses())
 asyncio.run(test_anthropic())
 asyncio.run(test_deepseek_native())
 asyncio.run(test_anthropic_thinking_off())
+asyncio.run(test_private_skill_turn())
 srv.shutdown()
 
 print()

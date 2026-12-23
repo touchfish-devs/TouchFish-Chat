@@ -117,6 +117,35 @@ await page.evaluate(() => { const el = document.querySelector('[role="log"]'); i
 await page.waitForTimeout(300);
 await page.screenshot({ path: shots + '62-chat.png' });
 
+// 2e. viz iframe auto-height + dark theme full-page wipe + dark viz background
+{
+  const vizBody = page.frameLocator('.xz-viz iframe').first().locator('body');
+  const fh = await page.evaluate(() => {
+    const f = document.querySelector('.xz-viz iframe');
+    return f ? f.getBoundingClientRect().height : 0;
+  });
+  const bodyH = await vizBody.evaluate((b) => Math.ceil(Math.max(b.scrollHeight, b.offsetHeight))).catch(() => -1);
+  check('viz iframe auto-height follows content', fh > 0 && bodyH > 0 && Math.abs(fh - Math.min(4000, Math.max(120, bodyH))) <= 12, JSON.stringify({ fh, bodyH }));
+  const lightBg = await vizBody.evaluate((b) => getComputedStyle(b).backgroundColor).catch(() => '');
+  await page.locator('button[aria-label="换成暗色"]').click();
+  await page.waitForTimeout(150);
+  const wiping = await page.evaluate(() => [...document.querySelectorAll('body > div')].some((d) => { const cs = getComputedStyle(d); return cs.position === 'fixed' && cs.clipPath.includes('circle'); }));
+  check('theme switch uses full-page wipe overlay', wiping);
+  await page.waitForTimeout(1200);
+  const darkState = await page.evaluate(() => ({
+    theme: document.documentElement.dataset.theme,
+    overlays: [...document.querySelectorAll('body > div')].filter((d) => { const cs = getComputedStyle(d); return cs.position === 'fixed' && cs.clipPath.includes('circle'); }).length,
+  }));
+  check('theme switches to dark without stuck overlay', darkState.theme === 'dark' && darkState.overlays === 0, JSON.stringify(darkState));
+  await page.waitForTimeout(900);
+  const darkBg = await vizBody.evaluate((b) => getComputedStyle(b).backgroundColor).catch(() => '');
+  check('viz iframe background follows dark theme', !!darkBg && darkBg !== lightBg && !/^rgb\(2[2-5]\d, 2[2-5]\d, 2[2-5]\d\)$/.test(darkBg), JSON.stringify({ lightBg, darkBg }));
+  await page.screenshot({ path: shots + '62b-dark-viz.png' });
+  await page.locator('button[aria-label="换成亮色"]').click();
+  await page.waitForTimeout(1200);
+  check('theme toggles back to light', (await page.evaluate(() => document.documentElement.dataset.theme)) === 'light');
+}
+
 // 2b. thinking seconds, inline figure in message flow, no replayed rise animation at stream end, toggles
 const foldSummary2 = await page.locator('[data-quote-source] .thinking-fold summary').last().innerText();
 check('thinking fold shows seconds', /秒/.test(foldSummary2), foldSummary2);
@@ -259,6 +288,24 @@ check(
   authTabText.includes('TouchFish Auth') && (await page.locator('#tf-base').count()) === 1 && authTabText.includes('/auth/touchfish/callback'),
   authTabText.slice(0, 160)
 );
+check('admin auth tab shows captcha settings', (await page.locator('#cap-provider').count()) === 1 && authTabText.includes('验证码'));
+check('admin auth tab shows email SMTP settings', (await page.locator('#em-host').count()) === 1 && authTabText.includes('SMTP'));
+await page.locator('button[role="tab"]:has-text("Skills")').click();
+await page.waitForTimeout(800);
+const skillsTabText = await page.locator('main').innerText();
+check(
+  'admin skills tab lists skills with switches',
+  skillsTabText.includes('math-explanation') && (await page.locator('main [role="switch"]').count()) >= 5,
+  skillsTabText.slice(0, 160)
+);
+await page.locator('main [role="switch"]').first().click();
+await page.waitForTimeout(700);
+const rowTextPrivate = await page.locator('main ul li').first().innerText();
+check('skill marked private via switch', rowTextPrivate.includes('私密'), rowTextPrivate);
+await page.locator('main [role="switch"]').first().click();
+await page.waitForTimeout(700);
+const rowTextPublic = await page.locator('main ul li').first().innerText();
+check('skill restored to public', !rowTextPublic.includes('私密') && rowTextPublic.includes('公开'), rowTextPublic);
 await page.locator('button[role="tab"]:has-text("站点与手册")').click();
 await page.waitForTimeout(800);
 check('default icon hint is info icon', (await page.locator('main').innerText()).includes('使用默认图标（信息图标）'));
@@ -390,6 +437,44 @@ await page.waitForTimeout(1200);
 check('brand persists after reload', (await page.locator('nav[aria-label="侧栏"]').innerText()).includes('测试小站'));
 const iconSrc2 = await page.locator('nav[aria-label="侧栏"] img').first().getAttribute('src').catch(() => '');
 check('icon persists after reload', !!iconSrc2 && iconSrc2.startsWith('/site/icon'));
+
+// 8. email verification: register via UI -> verify code from dev outbox -> logged in
+{
+  const putRes = await page.evaluate(async () => {
+    const r = await fetch('/api/admin/email', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ emailRequired: true, emailVerifyRequired: true, emailDevMode: true }) });
+    return r.json();
+  });
+  check('email verification enabled via admin api', putRes.emailVerifyRequired === true && putRes.emailDevMode === true, JSON.stringify(putRes).slice(0, 160));
+  const vctx = await browser.newContext({ viewport: { width: 1200, height: 800 } });
+  const vp = await vctx.newPage();
+  await vp.goto(BASE + '/', { waitUntil: 'networkidle' });
+  await vp.locator('button[role="tab"]:has-text("注册")').click();
+  await vp.waitForTimeout(500);
+  const regText = await vp.locator('body').innerText();
+  check('register form shows email required hint', (await vp.locator('#login-email').count()) === 1 && regText.includes('注册后需要完成邮箱验证才能登录'), regText.slice(0, 160));
+  await vp.fill('#login-username', 'mailuser');
+  await vp.fill('#login-email', 'mailuser@example.com');
+  await vp.fill('#login-password', 'password123');
+  await vp.fill('#login-pw2', 'password123');
+  await vp.locator('button:has-text("注册并登录")').click();
+  await vp.waitForTimeout(1300);
+  check('register leads to email verify panel', (await vp.locator('#verify-code').count()) === 1, (await vp.locator('body').innerText()).slice(0, 160));
+  const outbox = await page.evaluate(async () => (await (await fetch('/api/admin/email/outbox')).json()).emails || []);
+  const mail = outbox.find((m) => m.to === 'mailuser@example.com');
+  const code = mail ? (mail.code || (String(mail.body).match(/(\d{6})/) || [])[1] || '') : '';
+  check('verification email stored in dev outbox', /^\d{6}$/.test(code), JSON.stringify(outbox.map((m) => m.to)));
+  await vp.fill('#verify-code', code);
+  await vp.locator('button:has-text("验证并登录")').click();
+  await vp.waitForTimeout(1600);
+  check('verify code logs the new user in', (await vp.locator('#verify-code').count()) === 0 && (await vp.locator('nav[aria-label="侧栏"]').count()) === 1, (await vp.locator('body').innerText()).slice(0, 160));
+  // logging in again by password must work without verification now
+  await vctx.close();
+  const putBack = await page.evaluate(async () => {
+    const r = await fetch('/api/admin/email', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ emailRequired: false, emailVerifyRequired: false, emailDevMode: false }) });
+    return r.json();
+  });
+  check('email verification settings restored', putBack.emailVerifyRequired === false && putBack.emailDevMode === false);
+}
 
 console.log('ERRORS:', JSON.stringify(errors.slice(0, 15)));
 console.log('FAILED:', JSON.stringify(fail));

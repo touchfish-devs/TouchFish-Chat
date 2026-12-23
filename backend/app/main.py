@@ -6,7 +6,7 @@ from fastapi.staticfiles import StaticFiles
 from . import config
 from .db import init_db
 from .deps import ApiError, api_error_handler
-from .routers import admin, auth, billing, chats, files, memory_api, shares, tf_auth
+from .routers import admin, auth, billing, captcha, chats, files, memory_api, shares, tf_auth
 
 app = FastAPI(title="TF AI API", version="1.0.0")
 app.add_exception_handler(ApiError, api_error_handler)
@@ -20,6 +20,7 @@ app.add_middleware(
 )
 
 app.include_router(auth.router)
+app.include_router(captcha.router)
 app.include_router(chats.router)
 app.include_router(files.router)
 app.include_router(billing.router)
