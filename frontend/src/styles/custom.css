@@ -15,8 +15,20 @@
 .xz-rise { animation: xz-slide-up .24s var(--ease-settle, cubic-bezier(.16, 1, .3, 1)) both; }
 .xz-blink { animation: xz-blink 1.2s ease-in-out infinite; }
 
-/* view transition support for theme toggle */
+/* view transition support for theme toggle.
+   The circle radius is driven by --xz-vt-r (animated on the main thread via WAAPI on a
+   registered custom property) instead of animating clip-path directly: Chromium promotes
+   clip-path animations to the compositor and a pre-paint fallback (e.g. backdrop-filter)
+   leaves them visually stuck mid-way. */
+@property --xz-vt-r {
+  syntax: "<percentage>";
+  inherits: false;
+  initial-value: 0%;
+}
 ::view-transition-old(root), ::view-transition-new(root) { animation: none; mix-blend-mode: normal; }
+::view-transition-new(root) {
+  clip-path: circle(var(--xz-vt-r) at var(--xz-vt-x, 50%) var(--xz-vt-y, 50%));
+}
 
 /* details marker cleanup */
 summary::-webkit-details-marker { display: none; }

@@ -127,16 +127,31 @@ await page.screenshot({ path: shots + '62-chat.png' });
   const bodyH = await vizBody.evaluate((b) => Math.ceil(Math.max(b.scrollHeight, b.offsetHeight))).catch(() => -1);
   check('viz iframe auto-height follows content', fh > 0 && bodyH > 0 && Math.abs(fh - Math.min(4000, Math.max(120, bodyH))) <= 12, JSON.stringify({ fh, bodyH }));
   const lightBg = await vizBody.evaluate((b) => getComputedStyle(b).backgroundColor).catch(() => '');
+  await page.evaluate(() => {
+    window.__vt = [];
+    const root = document.documentElement;
+    const t0 = performance.now();
+    const probe = () => {
+      const clip = getComputedStyle(root, '::view-transition-new(root)').clipPath || '';
+      const m = /circle\(([\d.]+)%/.exec(clip);
+      const anim = document.getAnimations().some((a) => a.playState === 'running' && a.effect && a.effect.pseudoElement === '::view-transition-new(root)');
+      window.__vt.push({ t: Math.round(performance.now() - t0), r: m ? parseFloat(m[1]) : null, anim });
+      if (performance.now() - t0 < 2500) requestAnimationFrame(probe);
+    };
+    requestAnimationFrame(probe);
+  });
   await page.locator('button[aria-label="换成暗色"]').click();
-  await page.waitForTimeout(150);
-  const wiping = await page.evaluate(() => [...document.querySelectorAll('body > div')].some((d) => { const cs = getComputedStyle(d); return cs.position === 'fixed' && cs.clipPath.includes('circle'); }));
-  check('theme switch uses full-page wipe overlay', wiping);
-  await page.waitForTimeout(1200);
+  await page.waitForTimeout(1300);
+  const vt = await page.evaluate(() => window.__vt);
+  const liveRadii = vt.filter((f) => f.anim && f.r != null).map((f) => f.r);
+  const distinct = [...new Set(liveRadii.map((r) => Math.round(r)))];
+  check('theme switch runs a circular view-transition wipe', liveRadii.length >= 4 && distinct.length >= 4 && Math.max(...liveRadii) - Math.min(...liveRadii) > 60, JSON.stringify({ frames: liveRadii.length, distinct: distinct.length, min: Math.min(...liveRadii), max: Math.max(...liveRadii) }));
   const darkState = await page.evaluate(() => ({
     theme: document.documentElement.dataset.theme,
+    runningPseudo: document.getAnimations().filter((a) => a.playState === 'running' && a.effect && a.effect.pseudoElement).length,
     overlays: [...document.querySelectorAll('body > div')].filter((d) => { const cs = getComputedStyle(d); return cs.position === 'fixed' && cs.clipPath.includes('circle'); }).length,
   }));
-  check('theme switches to dark without stuck overlay', darkState.theme === 'dark' && darkState.overlays === 0, JSON.stringify(darkState));
+  check('theme switches to dark without stuck wipe', darkState.theme === 'dark' && darkState.runningPseudo === 0 && darkState.overlays === 0, JSON.stringify(darkState));
   await page.waitForTimeout(900);
   const darkBg = await vizBody.evaluate((b) => getComputedStyle(b).backgroundColor).catch(() => '');
   check('viz iframe background follows dark theme', !!darkBg && darkBg !== lightBg && !/^rgb\(2[2-5]\d, 2[2-5]\d, 2[2-5]\d\)$/.test(darkBg), JSON.stringify({ lightBg, darkBg }));
