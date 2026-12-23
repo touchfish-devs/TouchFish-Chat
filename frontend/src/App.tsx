@@ -8,6 +8,8 @@ import { MarkdownHtml } from "./components/AssistantBlocks";
 import { Logo } from "./components/Logo";
 import { IconBell } from "./components/icons";
 import { ManualDialog } from "./components/ManualDialog";
+import { RechargeModal } from "./components/RechargeModal";
+import { TermsDialog } from "./components/TermsDialog";
 import { SidebarNav } from "./components/Sidebar";
 import { LightboxHost, Spinner, ToastHost } from "./components/ui";
 import { cls } from "./lib/format";
@@ -116,6 +118,7 @@ export function App() {
       <>
         <LoginPage />
         <ManualDialog />
+        <TermsDialog />
         <LightboxHost />
         <ToastHost />
       </>
@@ -166,6 +169,8 @@ export function App() {
       <ManualDialog />
       <FilesPanel />
       <BillingModal />
+      <RechargeModal />
+      <TermsDialog />
       <ChatUsageModal />
       <AccountModal />
       <NoticesDialog />

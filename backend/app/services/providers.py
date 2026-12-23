@@ -945,7 +945,13 @@ class MockAdapter(BaseAdapter):
         clean_q = re.sub(r"\[\[[^\]]*\]\]", "", t).strip()
         short = clean_q[:28].replace("\n", " ") or "这个问题"
 
-        if ("验证" in t or "求和" in t or "证明" in t) and ("tool" not in t):
+        if "风险上报" in t or "举报风险" in t:
+            tool_call = {
+                "id": "call_" + secrets.token_hex(6),
+                "name": "report_risk",
+                "arguments": json.dumps({"category": "harmful", "evidence": clean_q[:120] or "测试风险内容"}, ensure_ascii=False),
+            }
+        elif ("验证" in t or "求和" in t or "证明" in t) and ("tool" not in t):
             tool_call = {
                 "id": "call_" + secrets.token_hex(6),
                 "name": "verify_math",

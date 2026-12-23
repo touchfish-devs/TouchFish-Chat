@@ -224,6 +224,7 @@ export function SharedPage({ shareId }: { shareId: string }) {
                     <AssistantMessage
                       key={m.id}
                       message={m}
+                      readOnly
                       onAnchor={handleAnchor}
                       onOpenPage={(node, siblings) => openPageAt(node as PageNode, siblings as PageNode[], m.id)}
                     />

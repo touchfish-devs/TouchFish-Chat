@@ -254,6 +254,27 @@ admin.put("/api/admin/config", json={"markup": 1})
 admin.delete("/api/admin/models/demo_m3")
 admin.delete(f"/api/admin/providers/{pid3}")
 
+# --- model display order ---
+r1 = admin.post("/api/admin/models", json={"id": "ord_a", "label": "顺序甲", "providerId": "p_demo", "upstreamName": "demo", "enabled": True})
+r2 = admin.post("/api/admin/models", json={"id": "ord_b", "label": "顺序乙", "providerId": "p_demo", "upstreamName": "demo", "enabled": True})
+check("create order models", r1.status_code == 200 and r2.status_code == 200, (r1.text[:100], r2.text[:100]))
+ids0 = [m["id"] for m in admin.get("/api/admin/models").json()["models"]]
+check("models have default order", ids0[0] == "demo" and ids0.index("ord_a") < ids0.index("ord_b"), ids0)
+check("reorder needs admin", stu.post("/api/admin/models/reorder", json={"ids": ["ord_b", "ord_a", "demo"]}).status_code == 403)
+r = admin.post("/api/admin/models/reorder", json={"ids": ["ord_b", "ord_a", "demo"]})
+check("reorder models", r.status_code == 200, r.text[:120])
+ids1 = [m["id"] for m in admin.get("/api/admin/models").json()["models"]]
+check("admin models follow new order", ids1 == ["ord_b", "ord_a", "demo"], ids1)
+uids = [m["id"] for m in stu.get("/api/models").json()["models"]]
+check("user model list follows order", uids == ["ord_b", "ord_a", "demo"], uids)
+r = admin.post("/api/admin/models/reorder", json={"ids": ["bogus", "demo"]})
+ids2 = [m["id"] for m in admin.get("/api/admin/models").json()["models"]]
+check("reorder ignores unknown ids", r.status_code == 200 and ids2[0] == "demo" and set(ids2) == {"demo", "ord_a", "ord_b"}, ids2)
+check("reorder needs ids", admin.post("/api/admin/models/reorder", json={"ids": []}).status_code == 400)
+admin.delete("/api/admin/models/ord_a")
+admin.delete("/api/admin/models/ord_b")
+admin.post("/api/admin/models/reorder", json={"ids": ["demo"]})
+
 # --- preset intent marker must not become the chat title ---
 tc = stu.post("/api/chats", json={"mode": "general"}).json()
 code_t, ev_t, res_t = stream_send(stu, tc["id"], {"parts": [{"type": "text", "text": "[[intent:解题]]"}, {"type": "text", "text": "请帮我分析这道二次函数题"}]})
@@ -364,6 +385,18 @@ r = admin.post("/api/admin/redeem-codes", json={"amount": 3_000_000, "maxUses": 
 check("random redeem code generated", r.status_code == 200 and len(r.json()["code"]) >= 8 and r.json()["code"].startswith("DH"), r.text[:120])
 rnd_code = r.json()["code"]
 
+r = nb.post("/api/redeem", json={"code": "topup20"})
+check("redeem blocked while recharge closed", r.status_code == 403 and "未开放" in r.text, r.text[:120])
+site_rc0 = client().get("/api/site").json()
+check("site exposes recharge off by default", site_rc0.get("recharge", {}).get("enabled") is False and "充值" in site_rc0["recharge"].get("note", ""), str(site_rc0.get("recharge"))[:150])
+check("recharge admin needs admin", stu.put("/api/admin/recharge", json={"enabled": True}).status_code == 403)
+r = admin.put("/api/admin/recharge", json={"enabled": True, "note": "## 充值说明\n\n输入兑换码即可充值。"})
+check("enable recharge page", r.status_code == 200 and r.json()["enabled"] is True and "输入兑换码" in r.json()["note"], r.text[:150])
+site_rc1 = client().get("/api/site").json()
+check("public site reflects recharge enabled", site_rc1["recharge"]["enabled"] is True and "输入兑换码" in site_rc1["recharge"]["note"], str(site_rc1.get("recharge"))[:150])
+r = admin.get("/api/admin/recharge")
+check("admin reads recharge settings", r.status_code == 200 and r.json()["enabled"] is True, r.text[:120])
+
 bal_pre = nb.get("/auth/me").json()["balance"]
 r = nb.post("/api/redeem", json={"code": "topup20"})
 check("redeem adds balance", r.status_code == 200 and r.json()["amount"] == 2_000_000 and r.json()["balance"] == bal_pre + 2_000_000, r.text[:150])
@@ -467,6 +500,12 @@ new_manual = {"tabs": [
 ]}
 r = admin.put("/api/admin/site", json={"brandName": "测试小站", "manual": new_manual})
 check("admin save site", r.status_code == 200 and r.json()["brandName"] == "测试小站" and len(r.json()["manual"]["tabs"]) == 2, r.text[:200])
+check("public site terms empty by default", (site0.get("terms") or "") == "", str(site0.get("terms"))[:80])
+r = admin.put("/api/admin/site", json={"terms": "# 用户协议\n\n请遵守规则。"})
+check("admin save terms", r.status_code == 200 and "# 用户协议" in r.json()["terms"], r.text[:150])
+check("public site exposes terms", anon.get("/api/site").json()["terms"].startswith("# 用户协议"))
+r = admin.put("/api/admin/site", json={"terms": "x" * 20001})
+check("terms too long rejected", r.status_code == 400, str(r.status_code))
 r = anon.get("/api/site")
 check("public site updated", r.json()["brandName"] == "测试小站" and r.json()["manual"]["tabs"][0]["blocks"][2]["title"] == "卡片一", str(r.json())[:200])
 r = admin.put("/api/admin/site", json={"manual": {"tabs": []}})
@@ -819,6 +858,57 @@ check("touchfish disabled hides login option", client().get("/auth/options").jso
 r = client().get("/auth/touchfish/start", follow_redirects=False)
 check("touchfish start disabled when off", r.status_code == 400, str(r.status_code))
 _tf_srv.shutdown()
+
+# --- answer feedback (赞 / 踩) ---
+fb_chat = stu.post("/api/chats", json={"mode": "general"}).json()
+code_f, ev_f, res_f = stream_send(stu, fb_chat["id"], {"parts": [{"type": "text", "text": "给我讲讲导数"}]})
+fd = stu.get(f"/api/chats/{fb_chat['id']}").json()
+um = fd["messages"][0]
+am = fd["messages"][-1]
+check("assistant reply exists for feedback", code_f == 200 and am["role"] == "assistant", am.get("id"))
+check("no feedback by default", am["metadata"].get("feedback") in (None, ""), str(am.get("metadata"))[:150])
+r = stu.post(f"/api/messages/{am['id']}/feedback", json={"rating": "up"})
+check("thumbs up saved", r.status_code == 200 and r.json()["rating"] == "up", r.text[:120])
+d2 = stu.get(f"/api/chats/{fb_chat['id']}").json()
+check("feedback persisted in message metadata", d2["messages"][-1]["metadata"].get("feedback") == "up", str(d2["messages"][-1].get("metadata"))[:150])
+r = stu.post(f"/api/messages/{am['id']}/feedback", json={"rating": "down"})
+check("thumbs updated to down", r.status_code == 200 and r.json()["rating"] == "down", r.text[:120])
+check("student cannot read feedback admin", stu.get("/api/admin/feedback").status_code == 403)
+ad_fb = admin.get("/api/admin/feedback").json()
+hit_fb = [it for it in ad_fb["items"] if it["messageId"] == am["id"]]
+check(
+    "admin sees answer feedback",
+    len(hit_fb) == 1 and hit_fb[0]["rating"] == "down" and hit_fb[0]["username"] == "xiaoming"
+    and hit_fb[0]["chatId"] == fb_chat["id"] and hit_fb[0]["preview"],
+    str(hit_fb)[:220],
+)
+check("feedback counts exposed", ad_fb["down"] >= 1 and ad_fb["up"] >= 0, (ad_fb["up"], ad_fb["down"]))
+r = stu.post(f"/api/messages/{am['id']}/feedback", json={"rating": None})
+check("feedback can be cleared", r.status_code == 200 and r.json()["rating"] is None, r.text[:120])
+ad_fb2 = admin.get("/api/admin/feedback").json()
+check("cleared feedback removed from admin", not any(it["messageId"] == am["id"] for it in ad_fb2["items"]), str(ad_fb2["items"])[:150])
+check("invalid feedback rating rejected", stu.post(f"/api/messages/{am['id']}/feedback", json={"rating": "meh"}).status_code == 400)
+check("feedback on user message rejected", stu.post(f"/api/messages/{um['id']}/feedback", json={"rating": "up"}).status_code == 400)
+other = client()
+login(other, "newbie", "password123")
+r = other.post(f"/api/messages/{am['id']}/feedback", json={"rating": "up"})
+check("feedback on someone else's message rejected", r.status_code == 404, str(r.status_code))
+
+# --- risk reports (report_risk) visible to admin ---
+risk_chat = stu.post("/api/chats", json={"mode": "general"}).json()
+code_r, ev_r, res_r = stream_send(stu, risk_chat["id"], {"parts": [{"type": "text", "text": "请做一次风险上报测试"}]})
+rd = stu.get(f"/api/chats/{risk_chat['id']}").json()
+rtool = [p for p in rd["messages"][-1]["parts"] if p["type"] == "tool" and p["toolName"] == "report_risk"]
+check("mock triggers report_risk tool", code_r == 200 and len(rtool) >= 1, str(rtool)[:200])
+check("student cannot read risk reports", stu.get("/api/admin/risk-reports").status_code == 403)
+rr = admin.get("/api/admin/risk-reports").json()["reports"]
+hit_rr = [x for x in rr if x["chatId"] == risk_chat["id"]]
+check(
+    "admin sees risk report",
+    len(hit_rr) == 1 and hit_rr[0]["username"] == "xiaoming" and hit_rr[0]["category"] == "harmful"
+    and hit_rr[0]["evidence"] and hit_rr[0]["chatTitle"] and hit_rr[0]["displayName"] == "小明",
+    str(hit_rr)[:250],
+)
 
 print()
 print("TOTAL FAILURES:", len(FAIL), FAIL)

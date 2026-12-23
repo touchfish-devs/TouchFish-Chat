@@ -319,6 +319,16 @@ CREATE TABLE IF NOT EXISTS risk_reports(
   evidence TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS message_feedback(
+  message_id TEXT PRIMARY KEY,
+  chat_id TEXT NOT NULL,
+  username TEXT NOT NULL,
+  rating TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_feedback_chat ON message_feedback(chat_id);
 """
 
 
@@ -445,6 +455,9 @@ def init_db() -> None:
             "email_required": "0",
             "email_verify_required": "0",
             "email_dev_mode": "0",
+            "recharge_enabled": "0",
+            "recharge_note": "## 充值说明\n\n如需充值，请联系管理员获取兑换码，在下方输入兑换码即可把面额充入余额。\n\n- 每个兑换码只能兑换一次；\n- 兑换成功后余额立即到账。",
+            "terms": "",
         }
         for k, v in defaults.items():
             if conn.execute("SELECT 1 FROM settings WHERE key=?", (k,)).fetchone() is None:

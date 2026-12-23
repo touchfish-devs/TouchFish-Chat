@@ -54,6 +54,8 @@ interface AppState {
   manualTab: number;
   filesOpen: boolean;
   billingOpen: boolean;
+  rechargeOpen: boolean;
+  termsOpen: boolean;
   accountOpen: boolean;
   noticesOpen: boolean;
   usageTarget: { chatId: string; title?: string } | null;
@@ -142,6 +144,8 @@ export const useApp = create<AppState>((set, get) => ({
   manualTab: 0,
   filesOpen: false,
   billingOpen: false,
+  rechargeOpen: false,
+  termsOpen: false,
   accountOpen: false,
   noticesOpen: false,
   usageTarget: null,

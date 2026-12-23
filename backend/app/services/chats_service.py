@@ -105,10 +105,12 @@ def load_path(conn, chat_id: str, leaf_id: Optional[str] = None) -> list[dict]:
     return msgs
 
 
-def msg_dict(row: dict, praised: bool = False) -> dict:
+def msg_dict(row: dict, praised: bool = False, feedback: Optional[str] = None) -> dict:
     md = json_loads(row.get("metadata"), {})
     if praised:
         md["praised"] = True
+    if feedback in ("up", "down"):
+        md["feedback"] = feedback
     return {
         "id": row["id"],
         "role": row["role"],
@@ -165,7 +167,8 @@ def get_chat_detail(username: str, chat_id: str, with_usage: bool = True) -> dic
         path = load_path(conn, chat_id)
         branches = branches_for_path(conn, chat_id, path)
         praised_ids = {r["message_id"] for r in conn.execute("SELECT message_id FROM praises WHERE chat_id=?", (chat_id,)).fetchall()}
-        messages = [msg_dict(m, praised=(m["id"] in praised_ids)) for m in path]
+        feedback_map = {r["message_id"]: r["rating"] for r in conn.execute("SELECT message_id, rating FROM message_feedback WHERE chat_id=?", (chat_id,)).fetchall()}
+        messages = [msg_dict(m, praised=(m["id"] in praised_ids), feedback=feedback_map.get(m["id"])) for m in path]
         detail = {"chat": chat_public(chat), "messages": messages, "branches": branches}
         if with_usage:
             detail["usage"] = usage_totals_for_chat(chat_id)

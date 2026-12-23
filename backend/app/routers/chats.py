@@ -248,6 +248,36 @@ async def chat_usage(chat_id: str, request: Request):
         return {"chat": cs.chat_public(chat), "totals": usage_totals_for_chat(chat_id), "messages": messages_out, "events": events}
 
 
+@router.post("/api/messages/{message_id}/feedback")
+async def message_feedback(message_id: str, request: Request):
+    user = get_current_user(request)
+    body = await request.json()
+    rating = body.get("rating")
+    if rating in ("", None):
+        rating = None
+    elif rating not in ("up", "down"):
+        raise ApiError(400, "评价类型不合法")
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT m.* FROM messages m JOIN chats c ON c.id=m.chat_id WHERE m.id=? AND c.username=?",
+            (message_id, user["username"]),
+        ).fetchone()
+        if not row:
+            raise ApiError(404, "找不到该消息")
+        if row["role"] != "assistant":
+            raise ApiError(400, "只能对回答进行评价")
+        now = now_ms()
+        if rating:
+            conn.execute(
+                "INSERT INTO message_feedback(message_id, chat_id, username, rating, created_at, updated_at) VALUES(?,?,?,?,?,?) "
+                "ON CONFLICT(message_id) DO UPDATE SET rating=excluded.rating, updated_at=excluded.updated_at",
+                (message_id, row["chat_id"], user["username"], rating, now, now),
+            )
+        else:
+            conn.execute("DELETE FROM message_feedback WHERE message_id=?", (message_id,))
+    return {"ok": True, "rating": rating}
+
+
 @router.post("/api/chats/{chat_id}/messages")
 async def post_message(chat_id: str, request: Request):
     user = get_current_user(request)

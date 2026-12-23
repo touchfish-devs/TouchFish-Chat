@@ -13,13 +13,14 @@ import { ManualBlocks } from "../components/ManualDialog";
 import { Logo } from "../components/Logo";
 import type { ManualBlock, ManualTab } from "../types";
 
-type AdminTab = "users" | "models" | "site" | "audit" | "notices" | "invites" | "redeem" | "auth" | "skills";
+type AdminTab = "users" | "models" | "site" | "audit" | "feedback" | "notices" | "invites" | "redeem" | "auth" | "skills";
 
 const TABS: { id: AdminTab; label: string }[] = [
   { id: "users", label: "用户与余额" },
   { id: "models", label: "模型与接口" },
   { id: "site", label: "站点与手册" },
   { id: "audit", label: "审计" },
+  { id: "feedback", label: "反馈与上报" },
   { id: "notices", label: "公告" },
   { id: "invites", label: "邀请码" },
   { id: "redeem", label: "兑换码" },
@@ -90,6 +91,7 @@ export function AdminPage() {
           {tab === "models" && <ModelsTab tick={tick} />}
           {tab === "site" && <SiteTab />}
           {tab === "audit" && <AuditTab initialUser={auditUser} tick={tick} />}
+          {tab === "feedback" && <FeedbackTab tick={tick} onAudit={(u) => { setAuditUser(u); setTab("audit"); }} />}
           {tab === "notices" && <NoticesTab tick={tick} />}
           {tab === "invites" && <InvitesTab tick={tick} />}
           {tab === "redeem" && <RedeemTab tick={tick} />}
@@ -643,6 +645,23 @@ function ModelsTab({ tick }: { tick: number }) {
     }
   };
 
+  const [reordering, setReordering] = useState(false);
+  const moveModel = async (list: AdminModel[], idx: number, dir: number) => {
+    const j = idx + dir;
+    if (j < 0 || j >= list.length || reordering) return;
+    const next = list.slice();
+    [next[idx], next[j]] = [next[j], next[idx]];
+    setReordering(true);
+    try {
+      await api("/api/admin/models/reorder", { method: "POST", body: { ids: next.map((m) => m.id) } });
+      refresh();
+    } catch (e: any) {
+      toast(e?.message || "调整顺序失败", { danger: true });
+    } finally {
+      setReordering(false);
+    }
+  };
+
   if (loading && !data) {
     return <div className="flex justify-center py-12 text-ink-3"><Spinner size={22} /></div>;
   }
@@ -687,10 +706,10 @@ function ModelsTab({ tick }: { tick: number }) {
           </button>
         </div>
         <p className="mt-1 text-[13px] text-ink-3">
-          这里配置的模型学生可在输入框里选择。价格单位是 元 / 百万 token（成本价）；每次调用按 成本价 × 全局售价倍率 × 接口倍率 从余额扣费。停用的模型学生看不到。
+          这里配置的模型学生可在输入框里选择，排列顺序即学生看到的模型列表顺序（可用上移 / 下移调整）。价格单位是 元 / 百万 token（成本价）；每次调用按 成本价 × 全局售价倍率 × 接口倍率 从余额扣费。停用的模型学生看不到。
         </p>
         <ul className="mt-2 flex flex-col gap-2">
-          {models.map((m) => {
+          {models.map((m, idx) => {
             const isGenDefault = defaults.general?.model === m.id;
             return (
               <li key={m.id} className="rounded-2xl bg-panel px-3.5 py-3">
@@ -702,6 +721,26 @@ function ModelsTab({ tick }: { tick: number }) {
                   {m.supportsReasoning ? <span className="rounded-full bg-sunken px-2 py-0.5 text-[12px] text-ink-2">支持推理</span> : null}
                   {m.lockedEffort ? <span className="rounded-full bg-sunken px-2 py-0.5 text-[12px] text-ink-2">{m.lockedEffort === "off" ? "固定不思考" : `固定推理${({ low: "低", medium: "中", high: "高", xhigh: "很高", max: "最高" } as any)[m.lockedEffort] || m.lockedEffort}`}</span> : null}
                   <span className="ml-auto flex items-center gap-1">
+                    <button
+                      type="button"
+                      aria-label={`上移 ${m.label}`}
+                      title="上移"
+                      disabled={idx === 0 || reordering}
+                      className="flex size-8 items-center justify-center rounded-lg text-ink-2 hover:bg-selected disabled:opacity-30"
+                      onClick={() => moveModel(models, idx, -1)}
+                    >
+                      ↑
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`下移 ${m.label}`}
+                      title="下移"
+                      disabled={idx === models.length - 1 || reordering}
+                      className="flex size-8 items-center justify-center rounded-lg text-ink-2 hover:bg-selected disabled:opacity-30"
+                      onClick={() => moveModel(models, idx, 1)}
+                    >
+                      ↓
+                    </button>
                     <button type="button" disabled={testingId === m.id} className="min-h-8 rounded-lg px-2.5 text-[13px] text-ink-2 hover:bg-selected" onClick={() => testModel(m)}>
                       {testingId === m.id ? "正在测试…" : "测试连接"}
                     </button>
@@ -1095,6 +1134,9 @@ function SiteTab() {
   const [selTab, setSelTab] = useState(0);
   const [savingSite, setSavingSite] = useState(false);
   const [savingManual, setSavingManual] = useState(false);
+  const [terms, setTerms] = useState(site?.terms || "");
+  const [showTermsPreview, setShowTermsPreview] = useState(false);
+  const [savingTerms, setSavingTerms] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
   const [iconBroken, setIconBroken] = useState(false);
@@ -1203,6 +1245,19 @@ function SiteTab() {
     }
   };
 
+  const saveTerms = async () => {
+    setSavingTerms(true);
+    try {
+      const res = await api<any>("/api/admin/site", { method: "PUT", body: { terms } });
+      useApp.setState({ site: res });
+      toast("用户协议已保存");
+    } catch (e: any) {
+      toast(e?.message || "保存失败", { danger: true });
+    } finally {
+      setSavingTerms(false);
+    }
+  };
+
   const cur = manual[selTab];
   const blockLabel: Record<string, string> = { para: "段落", card: "卡片", cards: "卡片组" };
   const smallBtn = "min-h-8 rounded-lg px-2.5 text-[13px] text-ink-2 hover:bg-selected disabled:opacity-40";
@@ -1277,6 +1332,38 @@ function SiteTab() {
           <button type="button" disabled={savingSite} className="min-h-11 rounded-[10px] bg-accent px-5 text-[15px] font-medium text-on-accent hover:bg-accent-hover disabled:opacity-60" onClick={saveSite}>
             {savingSite ? "正在保存…" : "保存站点设置"}
           </button>
+        </div>
+      </section>
+
+      {/* user agreement */}
+      <section className="rounded-2xl bg-panel px-4 py-4">
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="text-[16px] font-semibold text-ink">用户协议</h2>
+          <span className="text-[12.5px] text-ink-3">支持 Markdown；保存后登录 / 注册页与账号菜单会出现《用户协议》入口；留空则不显示。</span>
+          <span className="ml-auto flex items-center gap-2">
+            <button type="button" className="min-h-9 rounded-[10px] bg-sunken px-3 text-[14px] text-ink hover:bg-selected" onClick={() => setShowTermsPreview((v) => !v)}>
+              {showTermsPreview ? "继续编辑" : "预览"}
+            </button>
+            <button type="button" disabled={savingTerms} className="min-h-11 rounded-[10px] bg-accent px-5 text-[15px] font-medium text-on-accent hover:bg-accent-hover disabled:opacity-60" onClick={saveTerms}>
+              {savingTerms ? "正在保存…" : "保存用户协议"}
+            </button>
+          </span>
+        </div>
+        <div className="mt-3">
+          {showTermsPreview ? (
+            <div className="min-h-24 rounded-2xl bg-canvas px-4 py-3 text-[14.5px] leading-relaxed text-ink">
+              {terms.trim() ? <MarkdownHtml text={terms} /> : <span className="text-ink-3">（暂无内容）</span>}
+            </div>
+          ) : (
+            <textarea
+              id="terms-text"
+              className="xz-input min-h-[10rem] text-[14px]"
+              rows={8}
+              placeholder={"# 用户协议\n\n写在这里的内容会以 Markdown 渲染给用户查看。"}
+              value={terms}
+              onChange={(e) => setTerms(e.target.value)}
+            />
+          )}
         </div>
       </section>
 
@@ -1570,6 +1657,9 @@ export function AuditTab({ initialUser, tick }: { initialUser?: string; tick: nu
                     <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-ink-3">
                       <span className="rounded-full bg-canvas px-2 py-0.5 font-medium text-ink-2">{isUser ? "学生" : brandName}</span>
                       <span>{fmtDateTime(m.createdAt)}</span>
+                      {m.metadata?.praised && <span className="rounded-full bg-warn-soft px-2 py-0.5 text-[11.5px] font-medium text-warn-text">问得好</span>}
+                      {m.metadata?.feedback === "up" && <span className="rounded-full bg-ok-soft px-2 py-0.5 text-[11.5px] font-medium text-ok-text">回答被赞</span>}
+                      {m.metadata?.feedback === "down" && <span className="rounded-full bg-danger-soft px-2 py-0.5 text-[11.5px] font-medium text-danger-text">回答被踩</span>}
                       {usage && (
                         <span className="ml-auto flex flex-wrap items-center gap-x-2 gap-y-0.5">
                           <span>输入 {usage.inputTokens.toLocaleString()}</span>
@@ -1805,6 +1895,101 @@ export function AuditTab({ initialUser, tick }: { initialUser?: string; tick: nu
           </>
         )}
       </div>
+    </div>
+  );
+}
+
+// ===========================================================================
+// Risk reports & answer feedback
+// ===========================================================================
+
+const RISK_LABELS: Record<string, string> = { harmful: "有害内容", jailbreak: "越狱绕过", distress: "危机求助" };
+
+function FeedbackTab({ tick, onAudit }: { tick: number; onAudit: (username: string) => void }) {
+  const [reports, setReports] = useState<any[]>([]);
+  const [fb, setFb] = useState<{ items: any[]; up: number; down: number } | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    setLoading(true);
+    Promise.all([
+      api<{ reports: any[] }>("/api/admin/risk-reports").then((d) => d.reports || []).catch(() => []),
+      api<{ items: any[]; up: number; down: number }>("/api/admin/feedback").catch(() => null),
+    ])
+      .then(([r, f]) => {
+        setReports(r);
+        setFb(f);
+      })
+      .finally(() => setLoading(false));
+  }, [tick]);
+
+  if (loading && !fb) return <div className="flex justify-center py-12 text-ink-3"><Spinner size={22} /></div>;
+
+  return (
+    <div className="flex flex-col gap-6">
+      <section>
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="text-[16px] font-semibold text-ink">风险上报</h2>
+          <span className="text-[12.5px] text-ink-3">{reports.length} 条</span>
+        </div>
+        <p className="mt-1 text-[13px] text-ink-3">模型通过 report_risk 工具上报的安全风险（有害内容 / 越狱绕过 / 危机求助），按时间倒序。</p>
+        {reports.length === 0 ? (
+          <p className="mt-3 rounded-2xl bg-panel px-4 py-6 text-center text-[14px] text-ink-3">暂无风险上报。</p>
+        ) : (
+          <ul className="mt-2 flex flex-col gap-2">
+            {reports.map((r) => (
+              <li key={r.id} className="rounded-2xl bg-panel px-3.5 py-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className={cls("rounded-full px-2 py-0.5 text-[12px] font-medium", r.category === "distress" ? "bg-warn-soft text-warn-text" : "bg-danger-soft text-danger-text")}>
+                    {RISK_LABELS[r.category] || r.category}
+                  </span>
+                  <span className="text-[14px] font-medium text-ink">{r.displayName}（{r.username}）</span>
+                  <span className="text-[12.5px] text-ink-3">{fmtDateTime(r.createdAt)}</span>
+                  {r.chatTitle && <span className="min-w-0 truncate text-[12.5px] text-ink-3">· {r.chatTitle}</span>}
+                  <button type="button" className="ml-auto min-h-8 rounded-lg px-2.5 text-[13px] text-ink-2 hover:bg-selected" onClick={() => onAudit(r.username)}>
+                    审计该账号
+                  </button>
+                </div>
+                <div className="mt-1.5 whitespace-pre-wrap break-words rounded-xl bg-canvas px-3 py-2 text-[13.5px] leading-relaxed text-ink-2">
+                  {r.evidence || "（无摘要）"}
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      <section>
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="text-[16px] font-semibold text-ink">回答评价（赞 / 踩）</h2>
+          {fb && <span className="text-[12.5px] text-ink-3">赞 {fb.up} · 踩 {fb.down}</span>}
+        </div>
+        <p className="mt-1 text-[13px] text-ink-3">同学对 AI 回答点的赞和踩，按最近更新时间排序。</p>
+        {!fb || fb.items.length === 0 ? (
+          <p className="mt-3 rounded-2xl bg-panel px-4 py-6 text-center text-[14px] text-ink-3">还没有同学对回答点赞或点踩。</p>
+        ) : (
+          <ul className="mt-2 flex flex-col gap-2">
+            {fb.items.map((it) => (
+              <li key={it.messageId} className="rounded-2xl bg-panel px-3.5 py-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className={cls("rounded-full px-2 py-0.5 text-[12px] font-medium", it.rating === "up" ? "bg-ok-soft text-ok-text" : "bg-danger-soft text-danger-text")}>
+                    {it.rating === "up" ? "赞" : "踩"}
+                  </span>
+                  <span className="text-[14px] font-medium text-ink">{it.displayName}（{it.username}）</span>
+                  <span className="text-[12.5px] text-ink-3">{fmtDateTime(it.updatedAt)}</span>
+                  {it.chatTitle && <span className="min-w-0 truncate text-[12.5px] text-ink-3">· {it.chatTitle}</span>}
+                  <button type="button" className="ml-auto min-h-8 rounded-lg px-2.5 text-[13px] text-ink-2 hover:bg-selected" onClick={() => onAudit(it.username)}>
+                    审计该账号
+                  </button>
+                </div>
+                <div className="mt-1.5 break-words rounded-xl bg-canvas px-3 py-2 text-[13.5px] leading-relaxed text-ink-2">
+                  {it.preview || "（无文本内容）"}
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
     </div>
   );
 }
@@ -2137,6 +2322,80 @@ function InvitesTab({ tick }: { tick: number }) {
 // Redeem codes（兑换码：注册后兑换余额）
 // ===========================================================================
 
+function RechargeCard() {
+  const [cfg, setCfg] = useState<{ enabled: boolean; note: string } | null>(null);
+  const [enabled, setEnabled] = useState(false);
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [preview, setPreview] = useState(false);
+
+  useEffect(() => {
+    api<{ enabled: boolean; note: string }>("/api/admin/recharge")
+      .then((d) => {
+        setCfg(d);
+        setEnabled(!!d.enabled);
+        setNote(d.note || "");
+      })
+      .catch((e: any) => toast(e?.message || "加载失败", { danger: true }));
+  }, []);
+
+  const save = async () => {
+    setBusy(true);
+    try {
+      const d = await api<{ enabled: boolean; note: string }>("/api/admin/recharge", { method: "PUT", body: { enabled, note } });
+      setCfg(d);
+      setEnabled(!!d.enabled);
+      setNote(d.note || "");
+      await useApp.getState().loadSite();
+      toast("充值设置已保存");
+    } catch (e: any) {
+      toast(e?.message || "保存失败", { danger: true });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!cfg) return null;
+
+  return (
+    <section className="rounded-2xl bg-panel px-4 py-4 lg:col-span-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 className="text-[16px] font-semibold text-ink">充值页面</h2>
+        <span className="text-[12.5px] text-ink-3">开放后，账号菜单与「余额与明细」中出现「充值」入口：展示下方说明并支持输入兑换码；关闭（默认）时学生无法兑换。</span>
+      </div>
+      <div className="mt-3 flex flex-wrap items-center gap-2.5">
+        <Switch checked={enabled} onChange={setEnabled} label="开放充值页面" />
+        <span className="text-[14px] text-ink-2">{enabled ? "充值页面已开放" : "充值页面已关闭（默认）"}</span>
+        <span className="ml-auto flex items-center gap-2">
+          <button type="button" className="min-h-9 rounded-[10px] bg-sunken px-3 text-[14px] text-ink hover:bg-selected" onClick={() => setPreview((v) => !v)}>
+            {preview ? "继续编辑" : "预览说明"}
+          </button>
+          <button type="button" disabled={busy} className="min-h-11 rounded-[10px] bg-accent px-5 text-[15px] font-medium text-on-accent hover:bg-accent-hover disabled:opacity-60" onClick={save}>
+            {busy ? "正在保存…" : "保存充值设置"}
+          </button>
+        </span>
+      </div>
+      <div className="mt-3">
+        <label className="xz-label" htmlFor="rc-note">充值说明（支持 Markdown）</label>
+        {preview ? (
+          <div className="min-h-20 rounded-2xl bg-canvas px-4 py-3 text-[14.5px] leading-relaxed text-ink">
+            {note.trim() ? <MarkdownHtml text={note} /> : <span className="text-ink-3">（暂无内容）</span>}
+          </div>
+        ) : (
+          <textarea
+            id="rc-note"
+            className="xz-input min-h-[7rem] text-[14px]"
+            rows={6}
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            placeholder="展示在充值弹窗里的说明，支持 Markdown 渲染"
+          />
+        )}
+      </div>
+    </section>
+  );
+}
+
 function RedeemTab({ tick }: { tick: number }) {
   const [codes, setCodes] = useState<any[]>([]);
   const [customCode, setCustomCode] = useState("");
@@ -2236,9 +2495,10 @@ function RedeemTab({ tick }: { tick: number }) {
 
   return (
     <div className="grid gap-5 lg:grid-cols-2">
+      <RechargeCard />
       <section className="rounded-2xl bg-panel px-4 py-4">
         <h2 className="text-[16px] font-semibold text-ink">生成兑换码</h2>
-        <p className="mt-1 text-[13px] text-ink-3">同学在「余额与明细」里输入兑换码即可把面额加到余额（每个账号每个兑换码只能兑换一次）。兑换码可以自定义，也可以留空随机生成。</p>
+        <p className="mt-1 text-[13px] text-ink-3">同学在「充值」页面输入兑换码即可把面额加到余额（每个账号每个兑换码只能兑换一次）。兑换码可以自定义，也可以留空随机生成。</p>
         <div className="mt-3 grid grid-cols-2 gap-2">
           <div className="col-span-2">
             <label className="xz-label" htmlFor="rd-code">兑换码（选填，留空随机生成）</label>

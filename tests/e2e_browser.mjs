@@ -177,6 +177,30 @@ const animInfo = await page.evaluate(() => {
 });
 check('no replayed rise animation at stream end', animInfo.lastId && animInfo.counts[animInfo.lastId] === 1, JSON.stringify(animInfo).slice(0, 200));
 
+// 2b2. answer feedback (赞/踩) persists across reload + risk report turn
+{
+  const lastAm = page.locator('[data-quote-source]').last();
+  await lastAm.locator('button[aria-label="赞"]').click();
+  await page.waitForTimeout(600);
+  check('thumbs up pressed', (await lastAm.locator('button[aria-label="赞"]').getAttribute('aria-pressed')) === 'true');
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.waitForTimeout(1500);
+  const lastAm2 = page.locator('[data-quote-source]').last();
+  check('feedback persists after reload', (await lastAm2.locator('button[aria-label="赞"]').getAttribute('aria-pressed')) === 'true');
+  await lastAm2.locator('button[aria-label="踩"]').click();
+  await page.waitForTimeout(600);
+  check(
+    'thumbs switches to down',
+    (await lastAm2.locator('button[aria-label="踩"]').getAttribute('aria-pressed')) === 'true' &&
+      (await lastAm2.locator('button[aria-label="赞"]').getAttribute('aria-pressed')) === 'false'
+  );
+  await ta.fill('请做一次风险上报测试');
+  await ta.press('Enter');
+  await page.waitForFunction(() => document.body.innerText.includes('这一步已经处理完成'), null, { timeout: 60000 });
+  await page.waitForFunction(() => !document.querySelector('button[aria-label="停止生成"]'), null, { timeout: 60000 });
+  await page.waitForTimeout(500);
+}
+
 const webBtn = page.locator('button[aria-label^="联网搜索"]');
 check('web toggle default on', (await webBtn.count()) === 1 && (await webBtn.getAttribute('aria-pressed')) === 'true');
 await webBtn.click();
@@ -280,6 +304,19 @@ await page.locator('button[aria-label="账号菜单"]').click();
 await page.waitForTimeout(300);
 await page.locator('[role="menu"] button:has-text("账号管理")').click();
 await page.waitForTimeout(900);
+await page.locator('button[role="tab"]:has-text("反馈与上报")').click();
+await page.waitForTimeout(900);
+const fbTabText = await page.locator('main').innerText();
+check(
+  'admin feedback tab shows thumbs feedback',
+  fbTabText.includes('回答评价') && fbTabText.includes('踩') && fbTabText.includes('关于「你好呀」'),
+  fbTabText.slice(0, 300)
+);
+check(
+  'admin feedback tab shows risk report',
+  fbTabText.includes('风险上报') && fbTabText.includes('有害内容') && fbTabText.includes('请做一次风险上报测试'),
+  fbTabText.slice(0, 300)
+);
 await page.locator('button[role="tab"]:has-text("登录认证")').click();
 await page.waitForTimeout(700);
 const authTabText = await page.locator('main').innerText();
@@ -306,6 +343,36 @@ await page.locator('main [role="switch"]').first().click();
 await page.waitForTimeout(700);
 const rowTextPublic = await page.locator('main ul li').first().innerText();
 check('skill restored to public', !rowTextPublic.includes('私密') && rowTextPublic.includes('公开'), rowTextPublic);
+
+// model display order: create a second model, reorder with ↑/↓ buttons, then clean up
+{
+  const mk = await page.evaluate(async () =>
+    (await (await fetch('/api/admin/models', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 'sortb', label: '排序模型', providerId: 'p_demo', upstreamName: 'demo', enabled: true }),
+    })).json())
+  );
+  check('second model created for ordering', !!mk && mk.id === 'sortb', JSON.stringify(mk).slice(0, 120));
+  await page.locator('button[role="tab"]:has-text("模型与接口")').click();
+  await page.waitForTimeout(900);
+  check(
+    'model reorder buttons visible',
+    (await page.locator('button[aria-label="上移 排序模型"]').count()) === 1 &&
+      (await page.locator('button[aria-label="下移 演示模型"]').count()) === 1
+  );
+  await page.locator('button[aria-label="上移 排序模型"]').click();
+  await page.waitForTimeout(900);
+  const order1 = await page.evaluate(async () => (await (await fetch('/api/admin/models')).json()).models.map((m) => m.id));
+  check('model moved up via UI', order1[0] === 'sortb' && order1.includes('demo'), JSON.stringify(order1));
+  await page.locator('button[aria-label="下移 排序模型"]').click();
+  await page.waitForTimeout(900);
+  const order2 = await page.evaluate(async () => (await (await fetch('/api/admin/models')).json()).models.map((m) => m.id));
+  check('model moved down via UI', order2[0] === 'demo' && order2.includes('sortb'), JSON.stringify(order2));
+  await page.evaluate(async () => {
+    await fetch('/api/admin/models/sortb', { method: 'DELETE' });
+  });
+}
 await page.locator('button[role="tab"]:has-text("站点与手册")').click();
 await page.waitForTimeout(800);
 check('default icon hint is info icon', (await page.locator('main').innerText()).includes('使用默认图标（信息图标）'));
@@ -323,6 +390,12 @@ const favHref = await page.evaluate(() => (document.querySelector('link[data-xz-
 check('favicon switches to custom site icon', favHref.startsWith('/site/icon'), favHref);
 await page.waitForTimeout(300);
 await page.screenshot({ path: shots + '64-admin-site-saved.png' });
+
+// user agreement editor
+await page.fill('#terms-text', '# 用户协议\n\n- 第一条：**好好学习**。');
+await page.locator('button:has-text("保存用户协议")').click();
+await page.waitForTimeout(900);
+check('terms saved to public site', await page.evaluate(async () => (await (await fetch('/api/site')).json()).terms.includes('好好学习')));
 
 // manual editing: change first para & save, verify in dialog
 const manualSection = page.locator('section:has(#manual-tab-title)');
@@ -407,7 +480,9 @@ await page.keyboard.press('Escape');
 await page.waitForTimeout(400);
 
 await page.locator('button[role="tab"]:has-text("兑换码")').click();
-await page.waitForTimeout(600);
+await page.waitForTimeout(700);
+const rcText0 = await page.locator('main').innerText();
+check('recharge card present with default off', rcText0.includes('充值页面') && rcText0.includes('充值页面已关闭（默认）') && (await page.locator('#rc-note').count()) === 1, rcText0.slice(0, 200));
 await page.fill('#rd-code', 'welcome88');
 await page.fill('#rd-amount', '8');
 await page.locator('button:text-is("生成")').click();
@@ -416,20 +491,70 @@ const redeemCreated = page.locator('[role="dialog"][aria-label="兑换码已生�
 check('redeem code created via UI', (await redeemCreated.count()) === 1 && (await redeemCreated.innerText()).includes('WELCOME88'), await redeemCreated.innerText().catch(() => ''));
 await redeemCreated.locator('button:has-text("关闭")').click();
 await page.waitForTimeout(300);
+
+// recharge closed by default: no entry in account menu or billing modal
 await page.locator('nav[aria-label="侧栏"] button[aria-label="新建对话"]').click();
 await page.waitForTimeout(700);
+await page.locator('button[aria-label="账号菜单"]').click();
+await page.waitForTimeout(300);
+check('no recharge entry in account menu while closed', (await page.locator('[role="menu"] button:has-text("充值")').count()) === 0);
+await page.keyboard.press('Escape');
+await page.waitForTimeout(300);
 await page.locator('nav[aria-label="侧栏"] button:has-text("余额")').click();
 await page.waitForTimeout(600);
 const billDlg = page.locator('[role="dialog"][aria-label="余额与明细"]');
-check('billing modal has redeem input', (await billDlg.locator('input[aria-label="兑换码"]').count()) === 1);
-await billDlg.locator('input[aria-label="兑换码"]').fill('welcome88');
-await billDlg.locator('button:text-is("兑换")').click();
-await page.waitForTimeout(1100);
-const billText = await billDlg.innerText();
-check('redeem success recorded in ledger', billText.includes('兑换码') && billText.includes('WELCOME88'), billText.slice(0, 200));
-await page.screenshot({ path: shots + '70-redeem.png' });
+check(
+  'billing modal hides redeem/recharge while closed',
+  (await billDlg.locator('input[aria-label="兑换码"]').count()) === 0 && (await billDlg.locator('button:text-is("充值")').count()) === 0
+);
 await billDlg.locator('button:has-text("关闭")').click();
-await page.waitForTimeout(400);
+await page.waitForTimeout(300);
+
+// admin enables recharge page with custom markdown note
+await page.locator('button[aria-label="账号菜单"]').click();
+await page.waitForTimeout(300);
+await page.locator('[role="menu"] button:has-text("账号管理")').click();
+await page.waitForTimeout(800);
+await page.locator('button[role="tab"]:has-text("兑换码")').click();
+await page.waitForTimeout(700);
+await page.locator('main [role="switch"]').first().click();
+await page.waitForTimeout(300);
+await page.fill('#rc-note', '## 充值说明\n\n正在打折，**输入兑换码**即可充值。');
+await page.locator('button:has-text("保存充值设置")').click();
+await page.waitForTimeout(1000);
+check('recharge page enabled via admin UI', (await page.locator('main').innerText()).includes('充值页面已开放'));
+
+// user side: 充值 entry -> dialog renders markdown note + redeem input
+await page.locator('nav[aria-label="侧栏"] button[aria-label="新建对话"]').click();
+await page.waitForTimeout(700);
+await page.locator('button[aria-label="账号菜单"]').click();
+await page.waitForTimeout(300);
+const rcItem = page.locator('[role="menu"] button:has-text("充值")');
+check('account menu shows recharge entry when open', (await rcItem.count()) === 1);
+await rcItem.click();
+await page.waitForTimeout(500);
+const rcDlg = page.locator('[role="dialog"][aria-label="充值"]');
+const rcDlgText = await rcDlg.innerText().catch(() => '');
+check(
+  'recharge dialog shows markdown note',
+  (await rcDlg.count()) === 1 && (await rcDlg.locator('h2:has-text("充值说明")').count()) === 1 && (await rcDlg.locator('strong:has-text("输入兑换码")').count()) === 1,
+  rcDlgText.slice(0, 160)
+);
+await rcDlg.locator('input[aria-label="兑换码"]').fill('welcome88');
+await rcDlg.locator('button:text-is("兑换")').click();
+await page.waitForTimeout(1200);
+await page.screenshot({ path: shots + '70-recharge.png' });
+await rcDlg.locator('button[aria-label="关闭"]').click();
+await page.waitForTimeout(300);
+check('recharge dialog closes', (await page.locator('[role="dialog"][aria-label="充值"]').count()) === 0);
+await page.locator('nav[aria-label="侧栏"] button:has-text("余额")').click();
+await page.waitForTimeout(700);
+const billDlg2 = page.locator('[role="dialog"][aria-label="余额与明细"]');
+const billText = await billDlg2.innerText();
+check('redeem success recorded in ledger', billText.includes('兑换码') && billText.includes('WELCOME88'), billText.slice(0, 220));
+check('billing modal shows recharge button when open', (await billDlg2.locator('button:text-is("充值")').count()) === 1);
+await billDlg2.locator('button:has-text("关闭")').click();
+await page.waitForTimeout(300);
 
 // 7. reload persistent brand / manual
 await page.reload({ waitUntil: 'networkidle' });
@@ -474,6 +599,37 @@ check('icon persists after reload', !!iconSrc2 && iconSrc2.startsWith('/site/ico
     return r.json();
   });
   check('email verification settings restored', putBack.emailVerifyRequired === false && putBack.emailDevMode === false);
+}
+
+// 9. user agreement: login/register link + account menu entry + markdown dialog
+{
+  const tctx = await browser.newContext({ viewport: { width: 1200, height: 800 } });
+  const tp = await tctx.newPage();
+  await tp.goto(BASE + '/', { waitUntil: 'networkidle' });
+  await tp.waitForTimeout(700);
+  check('login page shows terms link', (await tp.locator('button:has-text("《用户协议》")').count()) === 1);
+  await tp.locator('button:has-text("《用户协议》")').click();
+  await tp.waitForTimeout(400);
+  const termsDlg = tp.locator('[role="dialog"][aria-label="用户协议"]');
+  const termsText = await termsDlg.innerText().catch(() => '');
+  check('terms dialog renders markdown', (await termsDlg.count()) === 1 && termsText.includes('第一条') && termsText.includes('好好学习'), termsText.slice(0, 160));
+  await termsDlg.locator('button[aria-label="关闭"]').click();
+  await tp.waitForTimeout(300);
+  await tp.locator('button[role="tab"]:has-text("注册")').click();
+  await tp.waitForTimeout(300);
+  check('register page shows terms link', (await tp.locator('button:has-text("《用户协议》")').count()) === 1);
+  await tctx.close();
+
+  await page.locator('button[aria-label="账号菜单"]').click();
+  await page.waitForTimeout(300);
+  const termsItem = page.locator('[role="menu"] button:has-text("用户协议")');
+  check('account menu shows terms item', (await termsItem.count()) === 1);
+  await termsItem.click();
+  await page.waitForTimeout(400);
+  const termsDlg2 = page.locator('[role="dialog"][aria-label="用户协议"]');
+  check('terms dialog opens from account menu', (await termsDlg2.count()) === 1 && (await termsDlg2.innerText()).includes('好好学习'));
+  await termsDlg2.locator('button[aria-label="关闭"]').click();
+  await page.waitForTimeout(300);
 }
 
 console.log('ERRORS:', JSON.stringify(errors.slice(0, 15)));

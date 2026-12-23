@@ -9,7 +9,7 @@ import { Logo } from "./Logo";
 import { ShareDialog } from "./ShareDialog";
 import { ConfirmDialog, Dialog, MenuItem, PopMenu, Spinner } from "./ui";
 import {
-  IconBell, IconBook, IconCards, IconChevronDown, IconChevronRight, IconFolder, IconFolderPlus,
+  IconBell, IconBook, IconBookOpen, IconCards, IconChevronDown, IconChevronRight, IconFolder, IconFolderPlus,
   IconLogout, IconMoon, IconMore, IconPanelLeft, IconPencil, IconPlus, IconSearch, IconSettings,
   IconShare, IconSun, IconTrash, IconX,
 } from "./icons";
@@ -26,6 +26,8 @@ export function SidebarNav({ inDrawer, onCloseDrawer }: { inDrawer?: boolean; on
   const upsertChat = useApp((s) => s.upsertChat);
   const removeChatLocal = useApp((s) => s.removeChatLocal);
   const brandName = useApp((s) => s.site?.brandName || "TF AI");
+  const rechargeEnabled = useApp((s) => !!s.site?.recharge?.enabled);
+  const terms = useApp((s) => s.site?.terms || "");
   const route = useRoute();
   const theme = useThemeValue();
 
@@ -553,6 +555,11 @@ export function SidebarNav({ inDrawer, onCloseDrawer }: { inDrawer?: boolean; on
           <MenuItem onClick={() => setUi({ billingOpen: true })}>
             <IconCards size={16} /> 余额与明细
           </MenuItem>
+          {rechargeEnabled && (
+            <MenuItem onClick={() => setUi({ rechargeOpen: true })}>
+              <IconCards size={16} /> 充值
+            </MenuItem>
+          )}
           <MenuItem onClick={() => setUi({ accountOpen: true })}>
             <IconSettings size={16} /> 账号设置
           </MenuItem>
@@ -564,6 +571,11 @@ export function SidebarNav({ inDrawer, onCloseDrawer }: { inDrawer?: boolean; on
           <MenuItem onClick={() => setUi({ manualOpen: true, manualTab: 0 })}>
             <IconBook size={16} /> 使用手册
           </MenuItem>
+          {terms.trim() && (
+            <MenuItem onClick={() => setUi({ termsOpen: true })}>
+              <IconBookOpen size={16} /> 用户协议
+            </MenuItem>
+          )}
           <MenuItem
             danger
             onClick={async () => {

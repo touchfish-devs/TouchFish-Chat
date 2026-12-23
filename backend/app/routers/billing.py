@@ -2,7 +2,7 @@ import json
 
 from fastapi import APIRouter, Request
 
-from ..db import get_db, json_loads, now_ms, row_to_dict
+from ..db import get_db, get_setting, json_loads, now_ms, row_to_dict
 from ..deps import ApiError, get_current_user
 from ..security import today_str
 from ..services import memory_service as ms
@@ -55,6 +55,8 @@ async def redeem_code(request: Request):
     username = user["username"]
     now = now_ms()
     with get_db() as conn:
+        if get_setting(conn, "recharge_enabled", "0") != "1":
+            raise ApiError(403, "充值功能未开放，请联系管理员", code="recharge_disabled")
         row = conn.execute("SELECT * FROM redeem_codes WHERE code=?", (code,)).fetchone()
         if not row:
             raise ApiError(404, "兑换码不存在")

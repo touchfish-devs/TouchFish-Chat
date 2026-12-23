@@ -99,4 +99,6 @@ export interface SiteInfo {
   brandName: string;
   brandIconUrl: string;
   manual: { tabs: ManualTab[] };
+  terms?: string;
+  recharge?: { enabled: boolean; note: string };
 }

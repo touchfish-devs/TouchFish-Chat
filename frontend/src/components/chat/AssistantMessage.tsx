@@ -1,11 +1,11 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { cls, fmtDuration, fmtTime } from "../../lib/format";
 import { parseBlocks, type BlockNode } from "../../lib/blocks";
-import { fileUrl } from "../../api/client";
+import { api, fileUrl } from "../../api/client";
 import type { Message } from "../../types";
 import { AssistantBlocks, DeliverableCard, extractDeliverables, MarkdownHtml, type Deliverable } from "../AssistantBlocks";
 import { Spinner, useLightbox } from "../ui";
-import { useApp } from "../../store";
+import { toast, useApp } from "../../store";
 import {
   IconCheck, IconChevronRight, IconCircle, IconCopy, IconDownload, IconThumbDown, IconThumbUp, IconWarn, IconX,
 } from "../icons";
@@ -183,12 +183,14 @@ export function AssistantMessage({
   errorMessage,
   onOpenPage,
   onAnchor,
+  readOnly,
 }: {
   message: Message;
   streaming?: boolean;
   errorMessage?: string | null;
   onOpenPage?: (node: any, siblings: any[]) => void;
   onAnchor?: (anchor: string, label: string) => void;
+  readOnly?: boolean;
 }) {
   const brandName = useApp((s) => s.site?.brandName || "TF AI");
   const parts = message.parts || [];
@@ -210,7 +212,24 @@ export function AssistantMessage({
     [deliverables]
   );
   const [copied, setCopied] = useState(false);
-  const [like, setLike] = useState<"up" | "down" | null>(null);
+  const [like, setLike] = useState<"up" | "down" | null>(() =>
+    metadata.feedback === "up" || metadata.feedback === "down" ? metadata.feedback : null
+  );
+  const [likeBusy, setLikeBusy] = useState(false);
+  const sendFeedback = async (next: "up" | "down" | null) => {
+    if (readOnly || likeBusy) return;
+    const prev = like;
+    setLike(next);
+    setLikeBusy(true);
+    try {
+      await api(`/api/messages/${encodeURIComponent(message.id)}/feedback`, { method: "POST", body: { rating: next } });
+    } catch (e: any) {
+      setLike(prev);
+      toast(e?.message || "评价失败，请稍后重试", { danger: true });
+    } finally {
+      setLikeBusy(false);
+    }
+  };
   const [openSteps, setOpenSteps] = useState<Record<string, boolean>>({});
 
   const now = useNow(!!streaming);
@@ -380,11 +399,14 @@ export function AssistantMessage({
             {copied ? <IconCheck size={14} /> : <IconCopy size={14} />}
             {copied ? "已复制" : "复制回答"}
           </button>
+          {!readOnly && (
+            <>
           <button
             type="button"
             aria-label="赞"
             title="赞"
-            onClick={() => setLike(like === "up" ? null : "up")}
+            aria-pressed={like === "up"}
+            onClick={() => sendFeedback(like === "up" ? null : "up")}
             className={cls(
               "flex size-8 items-center justify-center rounded-lg hover:bg-wash",
               like === "up" ? "text-ok xz-like-pop" : "text-ink-3"
@@ -396,7 +418,8 @@ export function AssistantMessage({
             type="button"
             aria-label="踩"
             title="踩"
-            onClick={() => setLike(like === "down" ? null : "down")}
+            aria-pressed={like === "down"}
+            onClick={() => sendFeedback(like === "down" ? null : "down")}
             className={cls(
               "flex size-8 items-center justify-center rounded-lg hover:bg-wash",
               like === "down" ? "text-danger xz-like-pop" : "text-ink-3"
@@ -404,6 +427,8 @@ export function AssistantMessage({
           >
             <IconThumbDown size={15} />
           </button>
+            </>
+          )}
           {(metadata.finishedAt || message.createdAt) && (
             <time
               className="ml-1"

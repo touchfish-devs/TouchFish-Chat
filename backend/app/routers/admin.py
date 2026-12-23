@@ -488,6 +488,24 @@ async def admin_test_model(model_id: str, request: Request):
     return {"ok": True, "message": f"调用成功：{text.strip()[:80] or '（无文本输出）'}", "usage": usage}
 
 
+@router.post("/api/admin/models/reorder")
+async def admin_reorder_models(request: Request):
+    require_admin(request)
+    body = await request.json()
+    ids = body.get("ids")
+    if not isinstance(ids, list) or not ids:
+        raise ApiError(400, "缺少模型顺序")
+    with get_db() as conn:
+        rows = conn.execute("SELECT id FROM models ORDER BY sort, created_at").fetchall()
+        existing = [r["id"] for r in rows]
+        wanted = [str(x) for x in ids]
+        ordered = [mid for mid in wanted if mid in existing]
+        ordered += [mid for mid in existing if mid not in ordered]
+        for i, mid in enumerate(ordered):
+            conn.execute("UPDATE models SET sort=? WHERE id=?", (i, mid))
+    return {"ok": True}
+
+
 @router.put("/api/admin/config")
 async def admin_config(request: Request):
     require_admin(request)
@@ -547,6 +565,11 @@ def _site_payload(conn) -> dict:
         "brandName": get_setting(conn, "site_name", "TF AI") or "TF AI",
         "brandIconUrl": get_setting(conn, "site_icon_url", ""),
         "manual": manual,
+        "terms": get_setting(conn, "terms", ""),
+        "recharge": {
+            "enabled": get_setting(conn, "recharge_enabled", "0") == "1",
+            "note": get_setting(conn, "recharge_note", ""),
+        },
     }
 
 
@@ -629,6 +652,11 @@ async def admin_save_site(request: Request):
         if "manual" in body:
             manual = _clean_manual(body.get("manual"))
             set_setting(conn, "manual", json.dumps(manual, ensure_ascii=False))
+        if "terms" in body:
+            terms = str(body.get("terms") or "")
+            if len(terms) > 20000:
+                raise ApiError(400, "用户协议最多 20000 字")
+            set_setting(conn, "terms", terms)
         return _site_payload(conn)
 
 
@@ -750,7 +778,8 @@ async def audit_chat_detail(chat_id: str, request: Request, username: str = ""):
         path = cs.load_path(conn, chat_id)
         branches = cs.branches_for_path(conn, chat_id, path)
         praised = {r["message_id"] for r in conn.execute("SELECT message_id FROM praises WHERE chat_id=?", (chat_id,)).fetchall()}
-        messages = [cs.msg_dict(m, praised=(m["id"] in praised)) for m in path]
+        feedback_map = {r["message_id"]: r["rating"] for r in conn.execute("SELECT message_id, rating FROM message_feedback WHERE chat_id=?", (chat_id,)).fetchall()}
+        messages = [cs.msg_dict(m, praised=(m["id"] in praised), feedback=feedback_map.get(m["id"])) for m in path]
         agg = conn.execute(
             "SELECT COALESCE(SUM(input_tokens),0) inp, COALESCE(SUM(output_tokens),0) outp, COALESCE(SUM(cache_read_tokens),0) cr, COALESCE(SUM(cache_write_tokens),0) cw, COALESCE(SUM(cache_miss_tokens),0) cm, COALESCE(SUM(cost_micro),0) cost, COALESCE(SUM(charged),0) charged, COUNT(*) calls FROM usage_events WHERE chat_id=?",
             (chat_id,),
@@ -784,6 +813,83 @@ async def audit_chat_detail(chat_id: str, request: Request, username: str = ""):
                  "cacheMissTokens": e["cache_miss_tokens"], "costMicro": e["cost_micro"], "chargedMicro": e["charged"], "day": e["day"], "createdAt": e["created_at"]}
                 for e in events
             ],
+        }
+
+
+# ---- risk reports & answer feedback ----
+
+@router.get("/api/admin/risk-reports")
+async def admin_risk_reports(request: Request, limit: int = 100):
+    require_admin(request)
+    lim = max(1, min(int(limit or 100), 200))
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT r.*, c.title AS chat_title, u.display_name AS display_name FROM risk_reports r "
+            "LEFT JOIN chats c ON c.id=r.chat_id LEFT JOIN users u ON u.username=r.username "
+            "ORDER BY r.created_at DESC, r.id DESC LIMIT ?",
+            (lim,),
+        ).fetchall()
+        reports = [
+            {
+                "id": r["id"], "username": r["username"], "displayName": r["display_name"] or r["username"],
+                "chatId": r["chat_id"], "chatTitle": r["chat_title"] or "", "messageId": r["message_id"],
+                "category": r["category"], "evidence": r["evidence"], "createdAt": r["created_at"],
+            }
+            for r in rows
+        ]
+        return {"reports": reports}
+
+
+@router.get("/api/admin/feedback")
+async def admin_feedback(request: Request, limit: int = 100):
+    require_admin(request)
+    lim = max(1, min(int(limit or 100), 200))
+    with get_db() as conn:
+        rows = conn.execute(
+            "SELECT f.*, c.title AS chat_title, u.display_name AS display_name, m.parts AS msg_parts FROM message_feedback f "
+            "LEFT JOIN chats c ON c.id=f.chat_id LEFT JOIN users u ON u.username=f.username "
+            "LEFT JOIN messages m ON m.id=f.message_id "
+            "ORDER BY f.updated_at DESC LIMIT ?",
+            (lim,),
+        ).fetchall()
+        items = []
+        for r in rows:
+            preview = cs.parts_plain_text(json_loads(r["msg_parts"], []))[:160]
+            items.append({
+                "messageId": r["message_id"], "chatId": r["chat_id"], "chatTitle": r["chat_title"] or "",
+                "username": r["username"], "displayName": r["display_name"] or r["username"],
+                "rating": r["rating"], "preview": preview, "updatedAt": r["updated_at"],
+            })
+        counts = conn.execute("SELECT rating, COUNT(*) c FROM message_feedback GROUP BY rating").fetchall()
+        by = {r["rating"]: r["c"] for r in counts}
+        return {"items": items, "up": by.get("up", 0), "down": by.get("down", 0)}
+
+
+@router.get("/api/admin/recharge")
+async def admin_recharge_settings(request: Request):
+    require_admin(request)
+    with get_db() as conn:
+        return {
+            "enabled": get_setting(conn, "recharge_enabled", "0") == "1",
+            "note": get_setting(conn, "recharge_note", ""),
+        }
+
+
+@router.put("/api/admin/recharge")
+async def admin_save_recharge_settings(request: Request):
+    require_admin(request)
+    body = await request.json()
+    with get_db() as conn:
+        if "enabled" in body:
+            set_setting(conn, "recharge_enabled", "1" if body["enabled"] else "0")
+        if "note" in body:
+            note = str(body.get("note") or "")
+            if len(note) > 20000:
+                raise ApiError(400, "充值说明最多 20000 字")
+            set_setting(conn, "recharge_note", note)
+        return {
+            "enabled": get_setting(conn, "recharge_enabled", "0") == "1",
+            "note": get_setting(conn, "recharge_note", ""),
         }
 
 

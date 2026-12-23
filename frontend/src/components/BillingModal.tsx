@@ -29,11 +29,9 @@ function dayLabel(day: string): string {
 export function BillingModal() {
   const open = useApp((s) => s.billingOpen);
   const setUi = useApp((s) => s.setUi);
+  const rechargeEnabled = useApp((s) => !!s.site?.recharge?.enabled);
   const [data, setData] = useState<BillingData | null>(null);
   const [loading, setLoading] = useState(false);
-  const [redeemCode, setRedeemCode] = useState("");
-  const [redeemBusy, setRedeemBusy] = useState(false);
-  const [redeemErr, setRedeemErr] = useState<string | null>(null);
 
   const load = () => {
     setLoading(true);
@@ -45,31 +43,11 @@ export function BillingModal() {
 
   useEffect(() => {
     if (!open) return;
-    setRedeemCode("");
-    setRedeemErr(null);
     load();
   }, [open]);
 
-  const doRedeem = async () => {
-    const code = redeemCode.trim();
-    if (!code || redeemBusy) return;
-    setRedeemBusy(true);
-    setRedeemErr(null);
-    try {
-      const res = await api<{ ok: boolean; amount: number; balance: number }>("/api/redeem", { body: { code } });
-      toast(`兑换成功，余额增加 ${fmtMoney(res.amount)}`);
-      const u = useApp.getState().user;
-      if (u) useApp.getState().setUser({ ...u, balance: res.balance });
-      setRedeemCode("");
-      load();
-    } catch (e: any) {
-      setRedeemErr(e?.message || "兑换失败");
-    } finally {
-      setRedeemBusy(false);
-    }
-  };
-
   if (!open) return null;
+  const goRecharge = () => setUi({ billingOpen: false, rechargeOpen: true });
 
   return (
     <div className="fixed inset-0 z-50 flex" role="presentation">
@@ -99,13 +77,26 @@ export function BillingModal() {
           <div className="mt-3 flex flex-col gap-5">
             {/* balance */}
             <div className="rounded-2xl bg-panel px-4 py-3.5">
-              <div className="text-[13px] text-ink-3">余额</div>
-              <div className={cls("mt-0.5 text-[30px] font-semibold tabular-nums tracking-tight", data.balance <= 0 ? "text-danger" : "text-ink")}>
-                {fmtMoney(data.balance)}
+              <div className="flex items-start gap-2">
+                <div className="min-w-0 flex-1">
+                  <div className="text-[13px] text-ink-3">余额</div>
+                  <div className={cls("mt-0.5 text-[30px] font-semibold tabular-nums tracking-tight", data.balance <= 0 ? "text-danger" : "text-ink")}>
+                    {fmtMoney(data.balance)}
+                  </div>
+                </div>
+                {rechargeEnabled && (
+                  <button
+                    type="button"
+                    onClick={goRecharge}
+                    className="min-h-10 shrink-0 rounded-[10px] bg-accent px-4 text-[14.5px] font-medium text-on-accent hover:bg-accent-hover"
+                  >
+                    充值
+                  </button>
+                )}
               </div>
               <div className="mt-1 text-[13.5px] text-ink-3">
                 {data.balance <= 0
-                  ? "余额已用完，请联系管理员调整余额后再使用。"
+                  ? (rechargeEnabled ? "余额已用完，可以通过充值或联系管理员调整余额。" : "余额已用完，请联系管理员调整余额后再使用。")
                   : "每次模型调用按实际用量扣费，由管理员设定与调整余额。"}
               </div>
               <div className="mt-3 grid grid-cols-2 gap-2 text-[13px] text-ink-2 sm:grid-cols-3">
@@ -129,43 +120,6 @@ export function BillingModal() {
                 </div>
               </div>
             </div>
-
-            {/* redeem code */}
-            <section>
-              <h3 className="mb-1.5 text-[14px] font-medium text-ink-2">兑换码</h3>
-              <div className="flex gap-2">
-                <input
-                  aria-label="兑换码"
-                  className="xz-input min-w-0 flex-1 font-mono uppercase placeholder:font-sans placeholder:normal-case"
-                  placeholder="输入兑换码兑换余额"
-                  value={redeemCode}
-                  maxLength={40}
-                  onChange={(e) => {
-                    setRedeemCode(e.target.value);
-                    setRedeemErr(null);
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.nativeEvent.isComposing) {
-                      e.preventDefault();
-                      doRedeem();
-                    }
-                  }}
-                />
-                <button
-                  type="button"
-                  disabled={redeemBusy || !redeemCode.trim()}
-                  className="min-h-11 shrink-0 rounded-[10px] bg-accent px-4 text-[15px] text-on-accent hover:bg-accent-hover disabled:opacity-60"
-                  onClick={doRedeem}
-                >
-                  {redeemBusy ? "兑换中…" : "兑换"}
-                </button>
-              </div>
-              {redeemErr && (
-                <div role="alert" className="mt-1.5 rounded-xl bg-danger-soft px-3 py-2 text-[13.5px] text-danger-text">
-                  {redeemErr}
-                </div>
-              )}
-            </section>
 
             {/* consumption by day */}
             <section>

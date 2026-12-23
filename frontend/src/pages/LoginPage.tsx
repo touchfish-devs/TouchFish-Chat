@@ -42,6 +42,8 @@ function safeNextParam(): string {
 
 export function LoginPage() {
   const brandName = useApp((s) => s.site?.brandName || "TF AI");
+  const terms = useApp((s) => s.site?.terms || "");
+  const setUi = useApp((s) => s.setUi);
   const [mode, setMode] = useState<"login" | "register">("login");
   const [options, setOptions] = useState<LoginOptions | null>(null);
   const [invite, setInvite] = useState("");
@@ -605,6 +607,14 @@ export function LoginPage() {
                     </>
                   )}
                 </>
+              )}
+              {terms.trim() && (
+                <p className="text-center text-[12.5px] leading-relaxed text-ink-3">
+                  {verify ? "验证即表示同意" : mode === "login" ? "登录即表示同意" : "注册即表示同意"}{" "}
+                  <button type="button" onClick={() => setUi({ termsOpen: true })} className="text-accent-text hover:underline">
+                    《用户协议》
+                  </button>
+                </p>
               )}
               <p className="text-center text-[12.5px] leading-relaxed text-ink-3">
                 Powered by TouchFish-Web-Chat(TouchFish-Chat)
