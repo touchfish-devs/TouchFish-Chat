@@ -22,6 +22,16 @@ const MAX_FILES = 20;
 const MAX_FILE_SIZE = 30 * 1024 * 1024;
 const MAX_QUOTES = 8;
 
+const GREETING_LINES = [
+  "我们必须知道，我们必将知道",
+  "我们向未知发问，也向未来作答",
+  "我们求解，故我们前行；我们思考，故我们存在",
+  "我们计算，我们理解，我们创造",
+  "让好奇先行，让答案随后",
+  "问题打开世界，思考照亮路径",
+  "以有限之身，问无限之事",
+];
+
 const EASE_OUT = (() => {
   const f = (x: number) => 1 - (1 + 6.6 * x) * Math.exp(-6.6 * x);
   const t = `linear(${Array.from({ length: 25 }, (_, i) => (f(i / 24) / f(1)).toFixed(4)).join(", ")})`;
@@ -105,7 +115,6 @@ function findPageByAnchor(nodes: BlockNode[], anchor: string): { node: PageNode;
 }
 
 export function ChatPane({ routeChatId }: { routeChatId: string | null }) {
-  const user = useApp((s) => s.user)!;
   const models = useApp((s) => s.models);
   const modes = useApp((s) => s.modes);
   const setUi = useApp((s) => s.setUi);
@@ -177,6 +186,7 @@ export function ChatPane({ routeChatId }: { routeChatId: string | null }) {
   const [fsSupported, setFsSupported] = useState(false);
   const [isFull, setIsFull] = useState(false);
   const [lead, setLead] = useState<number | undefined>(undefined);
+  const [greeting] = useState(() => GREETING_LINES[Math.floor(Math.random() * GREETING_LINES.length)]);
   const nearBottomRef = useRef(true);
   const dragCounter = useRef(0);
 
@@ -959,7 +969,6 @@ export function ChatPane({ routeChatId }: { routeChatId: string | null }) {
 
   // ---------- derived ----------
   const starters = STARTERS_GENERAL;
-  const displayName = user.displayName || user.username;
   const canSend = hasComposerContent();
   const hasUploading = files.some((f) => f.status === "uploading");
 
@@ -1108,10 +1117,7 @@ export function ChatPane({ routeChatId }: { routeChatId: string | null }) {
                   style={centered && lead !== undefined ? { paddingTop: lead } : undefined}
                 >
                   <div className="rise">
-                    <p className="text-[26px] font-semibold tracking-tight text-ink">{displayName}，你好</p>
-                    <p className="mt-2 max-w-[36em] text-[16px] leading-relaxed text-ink-3">
-                      各科题目、概念和学习方法都可以问，也可上传照片和 PDF。
-                    </p>
+                    <p className="text-center text-[26px] font-semibold tracking-tight text-ink">{greeting}</p>
                   </div>
                   <section>
                     <div className="mb-2 text-[13.5px] font-medium text-ink-3">常用</div>

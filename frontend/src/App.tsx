@@ -12,6 +12,7 @@ import { RechargeModal } from "./components/RechargeModal";
 import { TermsDialog } from "./components/TermsDialog";
 import { SidebarNav } from "./components/Sidebar";
 import { LightboxHost, Spinner, ToastHost } from "./components/ui";
+import { VersionBanner } from "./components/VersionBanner";
 import { cls } from "./lib/format";
 import { navigate, useRoute } from "./lib/router";
 import { AdminPage } from "./pages/AdminPage";
@@ -127,6 +128,7 @@ export function App() {
         <ManualDialog />
         <TermsDialog />
         <LightboxHost />
+        <VersionBanner />
         <ToastHost />
       </>
     );
@@ -187,6 +189,7 @@ export function App() {
       <AccountModal />
       <NoticesDialog />
       <LightboxHost />
+      <VersionBanner />
       <ToastHost />
     </div>
   );
