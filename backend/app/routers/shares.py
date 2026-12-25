@@ -14,6 +14,43 @@ from ..services import chats_service as cs
 
 router = APIRouter()
 
+SHARE_EXPIRY_DAYS = (1, 7, 30)
+DAY_MS = 24 * 3600 * 1000
+
+
+def _parse_days(value) -> int | None:
+    """None/0/空字符串表示永久；否则只接受 1、7、30 天。"""
+    if value is None or value == "" or value == 0:
+        return None
+    try:
+        n = int(value)
+    except Exception:
+        raise ApiError(400, "有效期只能选 1、7、30 天或永久")
+    if n == 0:
+        return None
+    if n not in SHARE_EXPIRY_DAYS:
+        raise ApiError(400, "有效期只能选 1、7、30 天或永久")
+    return n
+
+
+def _expires_at_of(row) -> int | None:
+    return row["expires_at"] if "expires_at" in row.keys() else None
+
+
+def _is_expired(row, now: int | None = None) -> bool:
+    exp = _expires_at_of(row)
+    return exp is not None and exp <= (now if now is not None else now_ms())
+
+
+def _valid_share(conn, share_id: str):
+    row = conn.execute("SELECT * FROM chat_shares WHERE id=?", (share_id,)).fetchone()
+    if not row or row["revoked"]:
+        raise ApiError(404, "分享链接不存在或已撤销")
+    if _is_expired(row):
+        raise ApiError(404, "分享链接已过期")
+    return row
+
+
 # 工作区文件路径（output/…、docs/…、uploads/…），可带前导 /，前面不能是单词/点/横线
 _PATH_RE = re.compile(r"(?<![\w.-])(/?(?:output|docs|uploads)/[^\s\"'`<>()\[\]{}，。；）]+)")
 _MD_LINK_RE = re.compile(r"!?\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
@@ -89,6 +126,7 @@ def _share_out(r) -> dict:
         "title": r["title"] or "新对话",
         "allowFork": bool(r["allow_fork"]),
         "createdAt": r["created_at"],
+        "expiresAt": _expires_at_of(r),
         "revoked": bool(r["revoked"]),
     }
 
@@ -101,8 +139,8 @@ async def get_chat_share(chat_id: str, request: Request):
         if not chat:
             raise ApiError(404, "找不到该对话")
         row = conn.execute(
-            "SELECT * FROM chat_shares WHERE chat_id=? AND username=? AND revoked=0 ORDER BY created_at DESC LIMIT 1",
-            (chat_id, user["username"]),
+            "SELECT * FROM chat_shares WHERE chat_id=? AND username=? AND revoked=0 AND (expires_at IS NULL OR expires_at>?) ORDER BY created_at DESC LIMIT 1",
+            (chat_id, user["username"], now_ms()),
         ).fetchone()
     return {"share": _share_out(row) if row else None}
 
@@ -115,6 +153,7 @@ async def create_chat_share(chat_id: str, request: Request):
     except Exception:
         body = {}
     allow_fork = body.get("allowFork", True) is not False
+    days = _parse_days(body.get("days"))
     with get_db() as conn:
         chat = conn.execute("SELECT * FROM chats WHERE id=? AND username=?", (chat_id, user["username"])).fetchone()
         if not chat:
@@ -128,15 +167,16 @@ async def create_chat_share(chat_id: str, request: Request):
     files = _collect_share_files(user["username"], messages)
     sid = "s_" + new_id()
     now = now_ms()
+    expires_at = now + days * DAY_MS if days else None
     with get_db() as conn:
         # one active share link per chat: creating a new snapshot revokes the old link
         conn.execute("UPDATE chat_shares SET revoked=1 WHERE chat_id=? AND revoked=0", (chat_id,))
         conn.execute(
-            "INSERT INTO chat_shares(id, chat_id, username, title, messages, files, allow_fork, revoked, created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO chat_shares(id, chat_id, username, title, messages, files, allow_fork, revoked, expires_at, created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
             (
                 sid, chat_id, user["username"], title,
                 json.dumps(messages, ensure_ascii=False), json.dumps(files, ensure_ascii=False),
-                1 if allow_fork else 0, 0, now,
+                1 if allow_fork else 0, 0, expires_at, now,
             ),
         )
         row = conn.execute("SELECT * FROM chat_shares WHERE id=?", (sid,)).fetchone()
@@ -155,6 +195,10 @@ async def patch_share(share_id: str, request: Request):
             raise ApiError(403, "没有权限修改这个分享")
         if "allowFork" in body:
             conn.execute("UPDATE chat_shares SET allow_fork=? WHERE id=?", (1 if body["allowFork"] else 0, share_id))
+        if "days" in body:
+            days = _parse_days(body.get("days"))
+            expires_at = now_ms() + days * DAY_MS if days else None
+            conn.execute("UPDATE chat_shares SET expires_at=? WHERE id=?", (expires_at, share_id))
         row = conn.execute("SELECT * FROM chat_shares WHERE id=?", (share_id,)).fetchone()
     return _share_out(row)
 
@@ -175,14 +219,13 @@ async def revoke_share(share_id: str, request: Request):
 @router.get("/api/shares/{share_id}")
 async def public_share(share_id: str):
     with get_db() as conn:
-        row = conn.execute("SELECT * FROM chat_shares WHERE id=?", (share_id,)).fetchone()
-    if not row or row["revoked"]:
-        raise ApiError(404, "分享链接不存在或已撤销")
+        row = _valid_share(conn, share_id)
     return {
         "id": row["id"],
         "title": row["title"] or "新对话",
         "allowFork": bool(row["allow_fork"]),
         "createdAt": row["created_at"],
+        "expiresAt": _expires_at_of(row),
         "messages": json_loads(row["messages"], []),
     }
 
@@ -191,9 +234,7 @@ async def public_share(share_id: str):
 async def fork_share(share_id: str, request: Request):
     user = get_current_user(request)
     with get_db() as conn:
-        row = conn.execute("SELECT * FROM chat_shares WHERE id=?", (share_id,)).fetchone()
-        if not row or row["revoked"]:
-            raise ApiError(404, "分享链接不存在或已撤销")
+        row = _valid_share(conn, share_id)
         if not row["allow_fork"]:
             raise ApiError(400, "这个分享未开启「继续对话」")
         messages = json_loads(row["messages"], [])

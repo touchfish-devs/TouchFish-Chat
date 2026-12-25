@@ -6,11 +6,23 @@ from fastapi.responses import FileResponse, Response
 
 from .. import config, workspace as ws
 from ..db import get_db, json_loads, now_ms
-from ..deps import ApiError, get_current_user
-from ..security import new_id
+from ..deps import ApiError, get_current_user, try_get_current_user
+from ..security import new_id, today_str
 from ..services import chats_service as cs
 
 router = APIRouter()
+
+# 未登录访问分享文件时，每个 IP 每天最多下载这么多字节
+SHARE_ANON_DAILY_BYTES = 10 * 1024 * 1024
+
+
+def _client_ip(request: Request) -> str:
+    fwd = request.headers.get("x-forwarded-for") or ""
+    if fwd:
+        first = fwd.split(",")[0].strip()
+        if first:
+            return first
+    return request.client.host if request.client else "unknown"
 
 
 @router.post("/api/upload")
@@ -71,6 +83,7 @@ async def list_files(request: Request, dir: str = "", recursive: int = 0):
 
 @router.get("/api/files/raw")
 async def raw_file(request: Request, path: str = "", download: int = 0, share: str = ""):
+    viewer = None
     owner = None
     if share:
         # shared conversation snapshots may be viewed anonymously; only files referenced by the share are exposed
@@ -78,6 +91,9 @@ async def raw_file(request: Request, path: str = "", download: int = 0, share: s
             srow = conn.execute("SELECT * FROM chat_shares WHERE id=? AND revoked=0", (share,)).fetchone()
         if not srow:
             raise ApiError(404, "分享链接不存在或已撤销")
+        exp = srow["expires_at"] if "expires_at" in srow.keys() else None
+        if exp is not None and exp <= now_ms():
+            raise ApiError(404, "分享链接已过期")
         try:
             rel_shared = ws.normalize_rel(path)
         except ValueError:
@@ -85,15 +101,30 @@ async def raw_file(request: Request, path: str = "", download: int = 0, share: s
         if rel_shared not in set(json_loads(srow["files"], [])):
             raise ApiError(403, "该文件不在此分享中")
         owner = srow["username"]
-    if owner is None:
-        user = get_current_user(request)
-        owner = user["username"]
+        viewer = try_get_current_user(request)
+    else:
+        viewer = get_current_user(request)
+        owner = viewer["username"]
     try:
         p = ws.abs_path(owner, path)
     except ValueError:
         raise ApiError(400, "路径不合法")
     if not p.is_file():
         raise ApiError(404, "文件不存在")
+    if share and viewer is None:
+        size = p.stat().st_size
+        day = today_str()
+        ip = _client_ip(request)
+        with get_db() as conn:
+            used_row = conn.execute("SELECT bytes FROM share_downloads WHERE ip=? AND day=?", (ip, day)).fetchone()
+            used = used_row["bytes"] if used_row else 0
+            if used + size > SHARE_ANON_DAILY_BYTES:
+                raise ApiError(429, "未登录时，每天最多下载 10 MB 分享文件，请登录后下载")
+            conn.execute(
+                "INSERT INTO share_downloads(ip, day, bytes, updated_at) VALUES(?,?,?,?) "
+                "ON CONFLICT(ip, day) DO UPDATE SET bytes=bytes+excluded.bytes, updated_at=excluded.updated_at",
+                (ip, day, size, now_ms()),
+            )
     mime = ws.guess_mime(p.name)
     if mime.startswith("text/") or mime in ("application/json", "application/javascript"):
         mime = mime + "; charset=utf-8"

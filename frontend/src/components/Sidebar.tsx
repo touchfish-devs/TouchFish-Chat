@@ -7,11 +7,13 @@ import { toast, useApp } from "../store";
 import type { Chat, Group } from "../types";
 import { Logo } from "./Logo";
 import { ShareDialog } from "./ShareDialog";
+import { InstallGuideDialog } from "./InstallGuideDialog";
 import { ConfirmDialog, Dialog, MenuItem, PopMenu, Spinner } from "./ui";
+import { promptInstall, useInstallWay } from "../lib/install";
 import {
-  IconBell, IconBook, IconBookOpen, IconCards, IconChevronDown, IconChevronRight, IconFolder, IconFolderPlus,
-  IconLogout, IconMoon, IconMore, IconPanelLeft, IconPencil, IconPlus, IconSearch, IconSettings,
-  IconShare, IconSun, IconTrash, IconX,
+  IconBell, IconBook, IconBookOpen, IconCards, IconCheck, IconCheckCircle, IconChevronDown, IconChevronRight, IconFolder, IconFolderPlus,
+  IconInstall, IconLogout, IconMoon, IconMore, IconPanelLeft, IconPencil, IconPlus, IconSearch, IconSettings,
+  IconShare, IconShot, IconSun, IconTrash, IconX,
 } from "./icons";
 
 export function SidebarNav({ inDrawer, onCloseDrawer }: { inDrawer?: boolean; onCloseDrawer?: () => void }) {
@@ -25,6 +27,9 @@ export function SidebarNav({ inDrawer, onCloseDrawer }: { inDrawer?: boolean; on
   const loadChats = useApp((s) => s.loadChats);
   const upsertChat = useApp((s) => s.upsertChat);
   const removeChatLocal = useApp((s) => s.removeChatLocal);
+  const setLongShot = useApp((s) => s.setLongShot);
+  const installWay = useInstallWay();
+  const [installGuideOpen, setInstallGuideOpen] = useState(false);
   const brandName = useApp((s) => s.site?.brandName || "TF AI");
   const rechargeEnabled = useApp((s) => !!s.site?.recharge?.enabled);
   const terms = useApp((s) => s.site?.terms || "");
@@ -202,7 +207,7 @@ export function SidebarNav({ inDrawer, onCloseDrawer }: { inDrawer?: boolean; on
               }}
               className="mr-0.5 flex size-7 shrink-0 items-center justify-center rounded-md text-ink-4 opacity-0 hover:bg-selected hover:text-ink-2 group-hover:opacity-100"
             >
-              <IconChevronRight size={14} />
+              {chat.doneAt ? <IconCheckCircle size={16} /> : <IconCheck size={16} />}
             </button>
           )}
           <PopMenu
@@ -240,6 +245,15 @@ export function SidebarNav({ inDrawer, onCloseDrawer }: { inDrawer?: boolean; on
             )}
             <MenuItem onClick={() => setSharing(chat)}>
               <IconShare size={16} /> 分享…
+            </MenuItem>
+            <MenuItem
+              onClick={() => {
+                navigate(chatPath(chat.id));
+                setLongShot(chat.id);
+                if (onCloseDrawer) onCloseDrawer();
+              }}
+            >
+              <IconShot size={16} /> 长截图
             </MenuItem>
             <MenuItem danger onClick={() => setDeleting(chat)}>
               <IconTrash size={16} /> 删除
@@ -563,6 +577,20 @@ export function SidebarNav({ inDrawer, onCloseDrawer }: { inDrawer?: boolean; on
           <MenuItem onClick={() => setUi({ accountOpen: true })}>
             <IconSettings size={16} /> 账号设置
           </MenuItem>
+          {installWay !== "installed" && (
+            <MenuItem
+              onClick={async () => {
+                if (installWay === "prompt") {
+                  const accepted = await promptInstall();
+                  if (accepted) toast("已添加到桌面");
+                } else {
+                  setInstallGuideOpen(true);
+                }
+              }}
+            >
+              <IconInstall size={16} /> 添加到桌面
+            </MenuItem>
+          )}
           {user.role === "admin" && (
             <MenuItem onClick={() => navigate("/admin")}>
               <IconShieldIcon /> 账号管理
@@ -654,6 +682,7 @@ export function SidebarNav({ inDrawer, onCloseDrawer }: { inDrawer?: boolean; on
       />
 
       {sharing && <ShareDialog chat={sharing} onClose={() => setSharing(null)} />}
+      <InstallGuideDialog open={installGuideOpen} way={installWay} brandName={brandName} onClose={() => setInstallGuideOpen(false)} />
     </nav>
   );
 }

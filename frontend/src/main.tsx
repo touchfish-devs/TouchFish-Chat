@@ -6,5 +6,8 @@ import "./styles/tw.css";
 import "katex/dist/katex.min.css";
 import "./styles/custom.css";
 import { App } from "./App";
+import { initInstall } from "./lib/install";
+
+initInstall();
 
 createRoot(document.getElementById("root")!).render(<App />);

@@ -89,6 +89,7 @@ export function Composer({
   onOpenFiles,
   longShot,
   onToggleLongShot,
+  canLongShot,
   onMore,
   mentions,
   setMentions,
@@ -128,6 +129,7 @@ export function Composer({
   onOpenFiles: () => void;
   longShot: boolean;
   onToggleLongShot: () => void;
+  canLongShot?: boolean;
   onMore?: () => void;
   mentions: { id: string; title: string }[];
   setMentions: React.Dispatch<React.SetStateAction<{ id: string; title: string }[]>>;
@@ -625,9 +627,11 @@ export function Composer({
                 <MenuItem onClick={onOpenFiles}>
                   <IconFolder size={16} /> 我的文件
                 </MenuItem>
-                <MenuItem onClick={onToggleLongShot}>
-                  <IconShot size={16} /> {longShot ? "退出长截图" : "长截图"}
-                </MenuItem>
+                {(longShot || canLongShot) && (
+                  <MenuItem onClick={onToggleLongShot}>
+                    <IconShot size={16} /> {longShot ? "退出长截图" : "长截图"}
+                  </MenuItem>
+                )}
                 {fsSupported && (
                   <MenuItem
                     onClick={() => {

@@ -17,6 +17,7 @@ interface ShareData {
   title: string;
   allowFork: boolean;
   createdAt: number;
+  expiresAt: number | null;
   messages: Message[];
 }
 
@@ -214,7 +215,9 @@ export function SharedPage({ shareId }: { shareId: string }) {
             <div className="flex flex-col gap-6 pb-16">
               <div>
                 <h1 className="text-[22px] font-semibold tracking-tight text-ink">{data.title}</h1>
-                <p className="mt-1 text-[13px] text-ink-3">只读分享 · 生成于 {fmtDateTime(data.createdAt)} · 内容为分享时的快照</p>
+                <p className="mt-1 text-[13px] text-ink-3">
+                  只读分享 · 生成于 {fmtDateTime(data.createdAt)} · {data.expiresAt != null ? `有效期至 ${fmtDateTime(data.expiresAt)}` : "永久有效"} · 内容为分享时的快照
+                </p>
               </div>
               <div ref={transcriptRef} className="flex flex-col gap-9">
                 {data.messages.map((m) =>
@@ -237,6 +240,7 @@ export function SharedPage({ shareId }: { shareId: string }) {
                     ? "想接着追问？点右上角「导入到我的对话并继续」，会在你的账号下创建一份副本。"
                     : "想接着追问？登录或注册后可以导入一份副本到自己名下继续对话。"
                   : "该分享未开启继续对话，仅可查看。"}
+                <span className="mt-1 block text-[13px] text-ink-3">未登录时，每个 IP 每天最多下载 10 MB 分享文件。</span>
               </div>
             </div>
           ) : null}

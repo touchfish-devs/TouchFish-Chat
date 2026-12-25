@@ -61,6 +61,7 @@ interface AppState {
   usageTarget: { chatId: string; title?: string } | null;
   mobileSidebarOpen: boolean;
   sidebarCollapsed: boolean;
+  longShotChatId: string | null;
   site: SiteInfo | null;
   loadSite: () => Promise<void>;
   bootstrap: () => Promise<void>;
@@ -79,6 +80,7 @@ interface AppState {
   setManualTab: (tab: number) => void;
   setUi: (patch: Partial<AppState>) => void;
   setSidebarCollapsed: (v: boolean) => void;
+  setLongShot: (chatId: string | null) => void;
 }
 
 const initialCollapsed = (() => {
@@ -151,6 +153,7 @@ export const useApp = create<AppState>((set, get) => ({
   usageTarget: null,
   mobileSidebarOpen: false,
   sidebarCollapsed: initialCollapsed,
+  longShotChatId: null,
   site: cachedSite,
 
   loadSite: async () => {
@@ -220,7 +223,7 @@ export const useApp = create<AppState>((set, get) => ({
     try {
       await api("/auth/logout", { method: "POST" });
     } catch {}
-    set({ user: null, chats: [], groups: [], dirLoaded: false, models: [], modes: {} });
+    set({ user: null, chats: [], groups: [], dirLoaded: false, models: [], modes: {}, longShotChatId: null });
   },
 
   upsertChat: (c) => {
@@ -252,4 +255,5 @@ export const useApp = create<AppState>((set, get) => ({
     } catch {}
     set({ sidebarCollapsed: v });
   },
+  setLongShot: (chatId) => set({ longShotChatId: chatId }),
 }));

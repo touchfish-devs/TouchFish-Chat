@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { api, fileUrl, streamChat, uploadFile } from "../../api/client";
 import { chatPath, navigate } from "../../lib/router";
 import { cls, fmtRelative } from "../../lib/format";
+import { useMediaQuery } from "../../lib/hooks";
 import { buildUserParts, extractMainText, parseUserParts, type QuoteItem } from "../../lib/msg";
 import { parseBlocks, type BlockNode } from "../../lib/blocks";
 import { toast, useApp } from "../../store";
@@ -20,6 +21,21 @@ import { ToastHost } from "../ui";
 const MAX_FILES = 20;
 const MAX_FILE_SIZE = 30 * 1024 * 1024;
 const MAX_QUOTES = 8;
+
+const EASE_OUT = (() => {
+  const f = (x: number) => 1 - (1 + 6.6 * x) * Math.exp(-6.6 * x);
+  const t = `linear(${Array.from({ length: 25 }, (_, i) => (f(i / 24) / f(1)).toFixed(4)).join(", ")})`;
+  try {
+    if (typeof CSS !== "undefined" && CSS.supports("transition-timing-function", t)) return t;
+  } catch {}
+  return "cubic-bezier(0.3, 0, 0, 1)";
+})();
+
+interface LeaveSnapshot {
+  at: number;
+  composerTop: number | null;
+  ghost: { node: HTMLElement; left: number; top: number; width: number } | null;
+}
 
 const STARTERS_GENERAL = [
   { intent: "check", title: "核对作业", desc: "讲错题，也讲值得讲的题" },
@@ -100,10 +116,18 @@ export function ChatPane({ routeChatId }: { routeChatId: string | null }) {
   const sidebarCollapsed = useApp((s) => s.sidebarCollapsed);
   const setSidebarCollapsed = useApp((s) => s.setSidebarCollapsed);
   const chats = useApp((s) => s.chats);
+  const longShotChatId = useApp((s) => s.longShotChatId);
+  const setLongShotStore = useApp((s) => s.setLongShot);
+  const coarsePointer = useMediaQuery("(pointer: coarse)");
+  const wideScreen = useMediaQuery("(min-width: 768px)");
 
   const rootRef = useRef<HTMLDivElement>(null);
   const logRef = useRef<HTMLDivElement>(null);
   const transcriptRef = useRef<HTMLDivElement>(null);
+  const paneRef = useRef<HTMLDivElement>(null);
+  const heroRef = useRef<HTMLDivElement>(null);
+  const composerWrapRef = useRef<HTMLDivElement>(null);
+  const leaveSnapshot = useRef<LeaveSnapshot | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   const sendingRef = useRef(false);
@@ -148,14 +172,15 @@ export function ChatPane({ routeChatId }: { routeChatId: string | null }) {
   const [pageStack, setPageStack] = useState<PageStackEntry[]>([]);
   const [searchOpen, setSearchOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
-  const [longShot, setLongShot] = useState(false);
   const [atBottom, setAtBottom] = useState(true);
   const [dragOver, setDragOver] = useState(false);
   const [fsSupported, setFsSupported] = useState(false);
   const [isFull, setIsFull] = useState(false);
+  const [lead, setLead] = useState<number | undefined>(undefined);
   const nearBottomRef = useRef(true);
   const dragCounter = useRef(0);
 
+  const longShot = !!loadedChatId && longShotChatId === loadedChatId;
   const chatTitle = detail?.chat.title || "";
   const policy: ModePolicy | undefined = modes.general;
 
@@ -204,6 +229,8 @@ export function ChatPane({ routeChatId }: { routeChatId: string | null }) {
           setBranches(d.branches || {});
           loadedChatIdRef.current = d.chat.id;
           setLoadedChatId(d.chat.id);
+          const ls = useApp.getState().longShotChatId;
+          if (ls && ls !== d.chat.id) useApp.getState().setLongShot(null);
           setModelId(pickModelId(models, modes[d.chat.mode], d.chat.model));
           setEffortId(pickEffortId(models.find((m) => m.id === (d.chat.model || pickModelId(models, modes[d.chat.mode], d.chat.model))), modes[d.chat.mode], d.chat.effort));
           setPageStack([]);
@@ -231,6 +258,7 @@ export function ChatPane({ routeChatId }: { routeChatId: string | null }) {
         setPageStack([]);
         setHighlights([]);
       }
+      if (useApp.getState().longShotChatId) useApp.getState().setLongShot(null);
       setErrorBanner(null);
     }
   }, [routeChatId]);
@@ -261,12 +289,42 @@ export function ChatPane({ routeChatId }: { routeChatId: string | null }) {
     return () => document.removeEventListener("fullscreenchange", onFs);
   }, []);
 
-  // long screenshot mode class
+  // long screenshot mode: the whole document scrolls; expose scroll position via data-long-shot
+  // (top/mid/end/still) so touch-action lets native mobile scrolling screenshots pan.
   useEffect(() => {
-    if (longShot) document.documentElement.dataset.longShot = "";
-    else delete document.documentElement.dataset.longShot;
+    if (!longShot) return;
+    const root = document.documentElement;
+    let raf = 0;
+    const compute = () => {
+      raf = 0;
+      const se = document.scrollingElement ?? document.documentElement;
+      const max = se.scrollHeight - se.clientHeight;
+      const state = max < 1 ? "still" : se.scrollTop < 1 ? "top" : se.scrollTop > max - 1 ? "end" : "mid";
+      if (root.dataset.longShot !== state) root.dataset.longShot = state;
+    };
+    const schedule = () => {
+      if (!raf) raf = requestAnimationFrame(compute);
+    };
+    compute();
+    const active = document.activeElement;
+    if (active instanceof HTMLElement) active.blur();
+    window.addEventListener("scroll", schedule, { passive: true });
+    window.addEventListener("resize", schedule);
+    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(schedule);
+    ro?.observe(document.body);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented || document.querySelector('[role="dialog"]')) return;
+      e.preventDefault();
+      useApp.getState().setLongShot(null);
+    };
+    window.addEventListener("keydown", onKey);
     return () => {
-      delete document.documentElement.dataset.longShot;
+      cancelAnimationFrame(raf);
+      window.removeEventListener("scroll", schedule);
+      window.removeEventListener("resize", schedule);
+      ro?.disconnect();
+      window.removeEventListener("keydown", onKey);
+      delete root.dataset.longShot;
     };
   }, [longShot]);
 
@@ -372,6 +430,111 @@ export function ChatPane({ routeChatId }: { routeChatId: string | null }) {
     nearBottomRef.current = near;
     setAtBottom(near);
   };
+
+  // ---------- home (new chat) centered layout ----------
+  const isEmpty = !loading && messages.length === 0 && !live;
+  const wideLayout = wideScreen && !(coarsePointer && typeof screen !== "undefined" && Math.min(screen.width, screen.height) < 520);
+  const centered = isEmpty && wideLayout && !longShot;
+
+  const computeLead = useCallback(() => {
+    const pane = paneRef.current;
+    const log = logRef.current;
+    const comp = composerWrapRef.current;
+    const hero = heroRef.current;
+    if (!pane || !log || !comp || !hero) return;
+    const hs = getComputedStyle(hero);
+    const heroPad = (parseFloat(hs.paddingTop) || 0) + (parseFloat(hs.paddingBottom) || 0);
+    const free = pane.clientHeight - (log.scrollHeight - heroPad) - comp.offsetHeight;
+    const next = Math.max(24, Math.round(free * 0.4));
+    setLead((prev) => (prev === undefined || Math.abs(prev - next) > 1 ? next : prev));
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!centered) {
+      setLead(undefined);
+      return;
+    }
+    computeLead();
+    const pane = paneRef.current;
+    const hero = heroRef.current;
+    const comp = composerWrapRef.current;
+    if (!pane || !hero || typeof ResizeObserver === "undefined") return;
+    let raf = 0;
+    const ro = new ResizeObserver(() => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(computeLead);
+    });
+    ro.observe(pane);
+    ro.observe(hero);
+    if (comp) ro.observe(comp);
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
+  }, [centered, computeLead]);
+
+  const captureLeave = useCallback(() => {
+    if (!centered) return;
+    const pane = paneRef.current;
+    const hero = heroRef.current;
+    const comp = composerWrapRef.current;
+    if (!pane || !hero || !comp || typeof hero.animate !== "function") {
+      leaveSnapshot.current = null;
+      return;
+    }
+    const paneRect = pane.getBoundingClientRect();
+    const heroRect = hero.getBoundingClientRect();
+    const clone = hero.cloneNode(true) as HTMLElement;
+    leaveSnapshot.current = {
+      at: Date.now(),
+      composerTop: comp.getBoundingClientRect().top,
+      ghost: { node: clone, left: heroRect.left - paneRect.left, top: heroRect.top - paneRect.top, width: heroRect.width },
+    };
+  }, [centered]);
+
+  const prevCenteredRef = useRef(centered);
+  useLayoutEffect(() => {
+    const was = prevCenteredRef.current;
+    prevCenteredRef.current = centered;
+    if (!was || centered) return;
+    const snap = leaveSnapshot.current;
+    leaveSnapshot.current = null;
+    if (!snap || Date.now() - snap.at > 3000) return;
+    // composer slides from the centered spot down to its normal bottom position
+    const comp = composerWrapRef.current;
+    if (comp && snap.composerTop !== null && typeof comp.animate === "function") {
+      const delta = snap.composerTop - comp.getBoundingClientRect().top;
+      if (Math.abs(delta) >= 1) {
+        try {
+          comp.animate([{ transform: `translateY(${delta}px)` }, { transform: "none" }], { duration: 300, easing: EASE_OUT });
+        } catch {}
+      }
+    }
+    // the old greeting/starters page fades out in place over the new transcript
+    const pane = paneRef.current;
+    if (pane && snap.ghost) {
+      const { node, left, top, width } = snap.ghost;
+      node.setAttribute("aria-hidden", "true");
+      (node as any).inert = true;
+      node.setAttribute("data-ghost", "");
+      Object.assign(node.style, {
+        position: "absolute",
+        left: `${left}px`,
+        top: `${top}px`,
+        width: `${width}px`,
+        margin: "0",
+        pointerEvents: "none",
+        zIndex: "5",
+      });
+      pane.appendChild(node);
+      const remove = () => node.remove();
+      try {
+        const anim = node.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 200, easing: EASE_OUT, fill: "forwards" });
+        anim.finished.then(remove, remove);
+      } catch {}
+      window.setTimeout(remove, 700);
+    }
+  }, [centered]);
 
   // ---------- quotes / files ----------
   const addQuote = (q: QuoteItem) => {
@@ -644,6 +807,7 @@ export function ChatPane({ routeChatId }: { routeChatId: string | null }) {
   sendPartsRef.current = sendParts;
 
   const sendText = (t: string) => {
+    captureLeave();
     const parts = buildUserParts({ text: t });
     sendPartsRef.current(parts);
   };
@@ -674,6 +838,7 @@ export function ChatPane({ routeChatId }: { routeChatId: string | null }) {
       setFilesBoth([]);
       return;
     }
+    captureLeave();
     clearComposer(true);
     sendPartsRef.current(parts);
   };
@@ -793,7 +958,6 @@ export function ChatPane({ routeChatId }: { routeChatId: string | null }) {
   };
 
   // ---------- derived ----------
-  const isEmpty = !loading && messages.length === 0 && !live;
   const starters = STARTERS_GENERAL;
   const displayName = user.displayName || user.username;
   const canSend = hasComposerContent();
@@ -904,11 +1068,13 @@ export function ChatPane({ routeChatId }: { routeChatId: string | null }) {
 
       {/* long screenshot strip */}
       {longShot && (
-        <div className="mx-auto w-full max-w-[48rem] px-4 pb-2 sm:px-6">
+        <div data-long-shot-strip className="mx-auto w-full max-w-[48rem] px-4 pb-2 pt-[calc(var(--safe-top)_+_0.75rem)] sm:px-6">
           <div className="rise flex items-center gap-3 rounded-2xl bg-panel py-2 pl-3.5 pr-2">
             <IconShot size={18} className="shrink-0 text-ink-3" />
-            <span className="min-w-0 flex-1 text-[14px] text-ink-2">现在可用浏览器整页截图</span>
-            <button type="button" className="min-h-9 rounded-[10px] bg-accent px-3.5 text-[14px] text-on-accent" onClick={() => setLongShot(false)}>
+            <span className="min-w-0 flex-1 text-[14px] leading-snug text-ink-2">
+              {coarsePointer ? "现在可用手机长截屏" : "现在可用浏览器整页截图"}
+            </span>
+            <button type="button" className="min-h-9 rounded-[10px] bg-accent px-3.5 text-[14px] text-on-accent" onClick={() => setLongShotStore(null)}>
               完成
             </button>
           </div>
@@ -916,8 +1082,18 @@ export function ChatPane({ routeChatId }: { routeChatId: string | null }) {
       )}
 
       {/* transcript area */}
-      <div className="relative flex min-h-0 flex-1 flex-col">
-        <div ref={logRef} role="log" aria-label="对话内容" onScroll={onScroll} className="scroll-thin relative h-full overflow-y-auto overscroll-contain">
+      <div ref={paneRef} className="relative flex min-h-0 flex-1 flex-col">
+        <div
+          ref={logRef}
+          role="log"
+          aria-label="对话内容"
+          onScroll={onScroll}
+          data-long-shot-log={longShot ? "" : undefined}
+          className={cls(
+            "scroll-thin relative",
+            centered ? "min-h-0 flex-[0_1_auto]" : "h-full overflow-y-auto overscroll-contain"
+          )}
+        >
           <div className="mx-auto w-full max-w-[48rem] px-4 pb-8 pt-5 sm:px-6">
             <div ref={transcriptRef} data-transcript className="flex flex-col gap-9">
               {loading && (
@@ -926,7 +1102,11 @@ export function ChatPane({ routeChatId }: { routeChatId: string | null }) {
                 </div>
               )}
               {isEmpty && (
-                <div className="flex flex-col gap-8 pb-4 pt-6 sm:gap-10 sm:pt-14">
+                <div
+                  ref={heroRef}
+                  className={cls("flex flex-col gap-8 pb-4 sm:gap-10", !centered && "pt-6 sm:pt-14")}
+                  style={centered && lead !== undefined ? { paddingTop: lead } : undefined}
+                >
                   <div className="rise">
                     <p className="text-[26px] font-semibold tracking-tight text-ink">{displayName}，你好</p>
                     <p className="mt-2 max-w-[36em] text-[16px] leading-relaxed text-ink-3">
@@ -1017,6 +1197,17 @@ export function ChatPane({ routeChatId }: { routeChatId: string | null }) {
               })()}
             </div>
           </div>
+          {longShot && (
+            <div className="mx-auto flex w-full max-w-[48rem] justify-center px-4 pb-[calc(env(safe-area-inset-bottom,0px)_+_2rem)] pt-2 sm:px-6">
+              <button
+                type="button"
+                className="min-h-10 min-w-24 rounded-[10px] bg-sunken px-4 text-[14px] text-ink hover:bg-selected"
+                onClick={() => setLongShotStore(null)}
+              >
+                完成
+              </button>
+            </div>
+          )}
         </div>
 
         {!atBottom && (
@@ -1050,44 +1241,48 @@ export function ChatPane({ routeChatId }: { routeChatId: string | null }) {
           </div>
         )}
 
-        <Composer
-          text={text}
-          setText={setText}
-          textareaRef={textareaRef}
-          files={files}
-          onAddFiles={addFiles}
-          onRemoveFile={(id) => setFilesBoth(filesRef.current.filter((f) => f.id !== id))}
-          onRetryFile={retryFile}
-          quotes={quotes}
-          onUpdateQuote={(key, patch) => setQuotes((prev) => prev.map((q) => (q.key === key ? { ...q, ...patch } : q)))}
-          onRemoveQuote={(key) => setQuotes((prev) => prev.filter((q) => q.key !== key))}
-          intent={intent}
-          onClearIntent={() => setIntent(null)}
-          sending={sending}
-          stopping={stopping}
-          canSend={canSend}
-          hasUploading={hasUploading}
-          onSend={handleComposerSend}
-          onStop={handleStop}
-          models={models}
-          modelId={modelId}
-          effortId={effortId}
-          policy={policy}
-          onModelChange={changeModel}
-          onEffortChange={changeEffort}
-          webSearch={webSearch}
-          onToggleWebSearch={toggleWebSearch}
-          onOpenSidebar={() => setUi({ mobileSidebarOpen: true })}
-          pendingSteers={pendingSteers}
-          onDropSteer={(id) => setSteersBoth(pendingSteersRef.current.filter((s) => s.id !== id))}
-          onOpenManual={() => setUi({ manualOpen: true, manualTab: 0, manualVisitor: false })}
-          onOpenFiles={() => setUi({ filesOpen: true })}
-          longShot={longShot}
-          onToggleLongShot={() => setLongShot((v) => !v)}
-          mentions={mentions}
-          setMentions={setMentions}
-          chatCandidates={mentionCandidates}
-        />
+        <div ref={composerWrapRef} className="shrink-0">
+          <Composer
+            text={text}
+            setText={setText}
+            textareaRef={textareaRef}
+            files={files}
+            onAddFiles={addFiles}
+            onRemoveFile={(id) => setFilesBoth(filesRef.current.filter((f) => f.id !== id))}
+            onRetryFile={retryFile}
+            quotes={quotes}
+            onUpdateQuote={(key, patch) => setQuotes((prev) => prev.map((q) => (q.key === key ? { ...q, ...patch } : q)))}
+            onRemoveQuote={(key) => setQuotes((prev) => prev.filter((q) => q.key !== key))}
+            intent={intent}
+            onClearIntent={() => setIntent(null)}
+            sending={sending}
+            stopping={stopping}
+            canSend={canSend}
+            hasUploading={hasUploading}
+            onSend={handleComposerSend}
+            onStop={handleStop}
+            models={models}
+            modelId={modelId}
+            effortId={effortId}
+            policy={policy}
+            onModelChange={changeModel}
+            onEffortChange={changeEffort}
+            webSearch={webSearch}
+            onToggleWebSearch={toggleWebSearch}
+            onOpenSidebar={() => setUi({ mobileSidebarOpen: true })}
+            pendingSteers={pendingSteers}
+            onDropSteer={(id) => setSteersBoth(pendingSteersRef.current.filter((s) => s.id !== id))}
+            onOpenManual={() => setUi({ manualOpen: true, manualTab: 0, manualVisitor: false })}
+            onOpenFiles={() => setUi({ filesOpen: true })}
+            longShot={longShot}
+            onToggleLongShot={() => setLongShotStore(longShot ? null : loadedChatId)}
+            canLongShot={!isEmpty}
+            mentions={mentions}
+            setMentions={setMentions}
+            chatCandidates={mentionCandidates}
+          />
+        </div>
+        {centered && <div className="flex-1" aria-hidden="true" />}
       </div>
 
       {/* selection toolbar */}
@@ -1116,7 +1311,7 @@ export function ChatPane({ routeChatId }: { routeChatId: string | null }) {
         }
         onAnchor={handleAnchor}
         onLongShot={() => {
-          setLongShot(true);
+          setLongShotStore(loadedChatId);
           setPageStack([]);
         }}
       />

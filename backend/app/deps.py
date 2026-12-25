@@ -52,6 +52,13 @@ def get_current_user(request: Request) -> dict:
         return row_to_dict(row)
 
 
+def try_get_current_user(request: Request) -> dict | None:
+    try:
+        return get_current_user(request)
+    except ApiError:
+        return None
+
+
 def require_admin(request: Request) -> dict:
     user = get_current_user(request)
     if user["role"] != "admin":

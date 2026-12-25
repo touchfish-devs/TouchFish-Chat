@@ -90,5 +90,6 @@ export const IconBookOpen = make(<><path d="M12 6c-2-1.5-4.5-2-8-2v14c3.5 0 6 .5
 export const IconCpu = make(<><rect x="6" y="6" width="12" height="12" rx="2.5" /><path d="M9.5 2.5V6M14.5 2.5V6M9.5 18v3.5M14.5 18v3.5M2.5 9.5H6M2.5 14.5H6M18 9.5h3.5M18 14.5h3.5" /></>);
 export const IconShield = make(<><path d="M12 3.5 19.5 6v6c0 4.4-3 7.7-7.5 9-4.5-1.3-7.5-4.6-7.5-9V6z" /><path d="m9 12 2.2 2.2L15.4 10" /></>);
 export const IconSend = make(<path d="M4 12 20 4l-4.5 16-4-6.5z" />);
+export const IconInstall = make(<><rect x="5.5" y="2.5" width="13" height="19" rx="2.5" /><path d="M12 6.5v7M9.2 10.8 12 13.6l2.8-2.8M9.5 18h5" /></>);
 
 export const IconEdit = IconPencil;

@@ -77,6 +77,13 @@ export function App() {
   const sidebarCollapsed = useApp((s) => s.sidebarCollapsed);
   const mobileSidebarOpen = useApp((s) => s.mobileSidebarOpen);
   const setUi = useApp((s) => s.setUi);
+  const longShotChatId = useApp((s) => s.longShotChatId);
+  const longShot = route.name === "chat" && longShotChatId === route.chatId;
+
+  useEffect(() => {
+    if (!longShotChatId) return;
+    if (route.name !== "chat" || route.chatId !== longShotChatId) useApp.getState().setLongShot(null);
+  }, [longShotChatId, route.name, route.name === "chat" ? route.chatId : ""]);
 
   useEffect(() => {
     bootstrap();
@@ -126,23 +133,28 @@ export function App() {
   }
 
   return (
-    <div className="group/shell flex h-dvh overflow-clip bg-canvas" data-collapsed={sidebarCollapsed ? "" : undefined}>
+    <div
+      className={cls("group/shell flex bg-canvas", longShot ? "min-h-dvh overflow-x-clip" : "h-dvh overflow-clip")}
+      data-collapsed={sidebarCollapsed ? "" : undefined}
+    >
       {/* desktop sidebar */}
-      <aside
-        className={cls("xz-sidebar relative hidden shrink-0 md:block", sidebarCollapsed && "overflow-hidden")}
-        style={{ width: sidebarCollapsed ? 0 : 288 }}
-        aria-hidden={sidebarCollapsed}
-      >
-        <div
-          className="absolute inset-y-0 left-0 z-10 h-full w-[288px]"
-          style={{
-            transform: sidebarCollapsed ? "translateX(-100%)" : "none",
-            transition: "transform .24s cubic-bezier(.16,1,.3,1)",
-          }}
+      {!longShot && (
+        <aside
+          className={cls("xz-sidebar relative hidden shrink-0 md:block", sidebarCollapsed && "overflow-hidden")}
+          style={{ width: sidebarCollapsed ? 0 : 288 }}
+          aria-hidden={sidebarCollapsed}
         >
-          <SidebarNav />
-        </div>
-      </aside>
+          <div
+            className="absolute inset-y-0 left-0 z-10 h-full w-[288px]"
+            style={{
+              transform: sidebarCollapsed ? "translateX(-100%)" : "none",
+              transition: "transform .24s cubic-bezier(.16,1,.3,1)",
+            }}
+          >
+            <SidebarNav />
+          </div>
+        </aside>
+      )}
 
       {/* main */}
       <main className="relative flex min-w-0 flex-1 flex-col bg-canvas">
@@ -157,7 +169,7 @@ export function App() {
       </main>
 
       {/* mobile drawer */}
-      {mobileSidebarOpen && (
+      {mobileSidebarOpen && !longShot && (
         <div className="md:hidden">
           <div className="xz-drawer-backdrop" onClick={() => setUi({ mobileSidebarOpen: false })} />
           <div className="xz-drawer-panel">

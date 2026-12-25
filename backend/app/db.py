@@ -66,7 +66,16 @@ CREATE TABLE IF NOT EXISTS chat_shares(
   files TEXT NOT NULL DEFAULT '[]',
   allow_fork INTEGER NOT NULL DEFAULT 1,
   revoked INTEGER NOT NULL DEFAULT 0,
+  expires_at INTEGER,
   created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS share_downloads(
+  ip TEXT NOT NULL,
+  day TEXT NOT NULL,
+  bytes INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY(ip, day)
 );
 
 CREATE TABLE IF NOT EXISTS tf_auth_links(
@@ -401,6 +410,9 @@ def init_db() -> None:
         prov_cols = {r[1] for r in conn.execute("PRAGMA table_info(providers)").fetchall()}
         if "markup" not in prov_cols:
             conn.execute("ALTER TABLE providers ADD COLUMN markup TEXT NOT NULL DEFAULT ''")
+        share_cols = {r[1] for r in conn.execute("PRAGMA table_info(chat_shares)").fetchall()}
+        if "expires_at" not in share_cols:
+            conn.execute("ALTER TABLE chat_shares ADD COLUMN expires_at INTEGER")
 
         if not conn.execute("SELECT 1 FROM users WHERE username=?", (config.DEFAULT_ADMIN_USERNAME,)).fetchone():
             admin_balance = 10_000_000  # 首次建库给管理员的初始余额（元 × 1e6，即 10 元）
